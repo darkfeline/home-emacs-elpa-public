@@ -3,8 +3,8 @@
 ;; URL: https://github.com/bazel-contrib/bazel.el
 ;; Keywords: build tools, languages
 ;; Package-Requires: ((emacs "30.1"))
-;; Package-Version: 20261008.23
-;; Package-Revision: 5986655b5785
+;; Package-Version: 20261204.116
+;; Package-Revision: 6d3b06ee28c5
 
 ;; Copyright (C) 2018-2023, 2026 Google LLC
 ;; Licensed under the Apache License, Version 2.0 (the "License");
@@ -31,6 +31,7 @@
 (require 'compile)
 (require 'easymenu)
 (require 'ffap)
+(require 'filenotify)
 (require 'imenu)
 (require 'json)
 (require 'multisession)
@@ -87,7 +88,7 @@ Bazel options that are really Emacs-specific, such as
   :group 'bazel
   :link '(custom-manual "(bazel.el) Customization")
   :link '(url-link
-          "https://github.com/bazelbuild/buildtools/tree/master/buildifier"))
+          "https://github.com/bazel-contrib/buildtools/blob/main/buildifier/README.md"))
 
 (defcustom bazel-buildozer-command '("buildozer")
   "Command and options to run Buildozer."
@@ -96,7 +97,7 @@ Bazel options that are really Emacs-specific, such as
   :group 'bazel
   :link '(custom-manual "(bazel.el) Running Bazel")
   :link '(url-link
-          "https://github.com/bazelbuild/buildtools/blob/master/buildozer/README.md"))
+          "https://github.com/bazel-contrib/buildtools/blob/main/buildozer/README.md"))
 
 (defcustom bazel-buildifier-before-save nil
   "Specifies whether to run Buildifier in `before-save-hook'."
@@ -105,7 +106,7 @@ Bazel options that are really Emacs-specific, such as
   :group 'bazel
   :link '(custom-manual "(bazel.el) Buildifier")
   :link '(url-link
-          "https://github.com/bazelbuild/buildtools/tree/master/buildifier"))
+          "https://github.com/bazel-contrib/buildtools/blob/main/buildifier/README.md"))
 
 (defun bazel--initialize-test-at-point-functions (option value)
   "Initialize the option ‘bazel-test-at-point-functions’.
@@ -176,7 +177,7 @@ fix them by calling Buildozer via ‘bazel-buildozer-command’.  If
   "Type of the file that the current buffer visits.
 This must be a symbol and a valid value for the Buildifier -type
 flag.  See URL
-‘https://github.com/bazelbuild/buildtools/blob/v6.3.3/buildifier/config/validation.go#L27’.
+‘https://github.com/bazel-contrib/buildtools/blob/v10.2.0/buildifier/config/validation.go#L29’.
 If nil, don’t pass a -type flag to Buildifier.")
 
 (eval-when-compile
@@ -198,15 +199,16 @@ finishes, delete the temporary file."
   "Format current buffer using Buildifier.
 If TYPE is nil, detect the file type from the current major mode
 and visited filename, if available.  Otherwise, TYPE must be one
-of the symbols ‘build’, ‘bzl’, ‘workspace’, ‘module’, or
-‘default’, corresponding to the file types documented at URL
-‘https://github.com/bazelbuild/buildtools/tree/master/buildifier#usage’."
-  (declare (ftype (function
-                   (&optional (member build bzl workspace module default))
-                   null)))
+of the symbols ‘build’, ‘bzl’, ‘workspace’, ‘module’, ‘repo’, ‘vendor’,
+or ‘default’, corresponding to the file types documented at URL
+‘https://github.com/bazel-contrib/buildtools/blob/main/buildifier/README.md#usage’."
+  (declare (ftype (function (&optional (member build bzl workspace module
+                                               repo vendor default))
+                            null)))
   (interactive "*" bazel-mode)
-  (cl-check-type type (member nil build bzl workspace module default))
-  (let ((directory default-directory)
+  (cl-check-type type (member nil build bzl workspace module
+                              repo vendor default))
+  (let ((dir default-directory)
         (input-file buffer-file-name)
         (temp-buffer (temp-buffer-window-setup "*buildifier*"))
         (type (or type bazel--buildifier-type)))
@@ -214,26 +216,27 @@ of the symbols ‘build’, ‘bzl’, ‘workspace’, ‘module’, or
     (bazel--with-temp-file temp-file
         (make-nearby-temp-file "buildifier-input-")
       (write-region (point-min) (point-max) temp-file nil :silent)
-      (let* ((default-directory directory)
+      (let* ((command `(,bazel-buildifier-command
+                        ,@(bazel--buildifier-file-flags type input-file)
+                        "--" ,(file-name-unquote (file-local-name temp-file))))
+             (default-directory dir)
              (inhibit-read-only t)
              (process-file-side-effects t)
-             (return-code
-              (apply #'process-file bazel-buildifier-command nil temp-buffer nil
-                     `(,@(bazel--buildifier-file-flags type input-file)
-                       "--" ,(file-name-unquote (file-local-name temp-file))))))
+             (return-code (apply #'process-file (car command) nil temp-buffer
+                                 nil (cdr command))))
         (if (eq return-code 0)
             (progn
               (insert-file-contents temp-file nil nil nil :replace)
               (kill-buffer temp-buffer))
           (with-current-buffer temp-buffer
-            (when-let* ((root (bazel--repository-root (or input-file directory))))
+            (when-let* ((root (bazel--repo-root (or input-file dir))))
               ;; Files in Buildifier error messages are local to the repository
               ;; root.  Make sure that ‘next-error’ finds them.
               (setq-local default-directory root))
             (goto-char (point-max))
             (insert ?\n "Process buildifier "
                     (if (stringp return-code)
-                        (downcase return-code)  ; signal name
+                        (downcase return-code) ; signal name
                       (format "exited abnormally with code %d" return-code))
                     ?\n)
             (goto-char (point-min))
@@ -261,7 +264,7 @@ of the symbols ‘build’, ‘bzl’, ‘workspace’, ‘module’, or
   "Regular expression identifying magic comments known to Buildifier.
 
 Many of these are documented at
-URL `https://github.com/bazelbuild/buildtools/blob/master/WARNINGS.md'.
+URL ‘https://github.com/bazel-contrib/buildtools/blob/main/WARNINGS.md’.
 
 The magic comments \"keep sorted\", \"do not sort\", and
 \"buildifier: leave-alone\" don't look to be documented, but are
@@ -269,19 +272,19 @@ mentioned in the Buildifier source code at URL
 `https://git.io/JOuVL' and have tests.")
 
 (defconst bazel-font-lock-keywords-1
-  ;; Only include file directives.  See Info node ‘(elisp) Levels of Font Lock’.
   `((,(rx line-start
           (or "include" "module" "repo" "visibility" "workspace")
           symbol-end)
      . 'font-lock-builtin-face)
     (,(rx line-start "load" symbol-end) . 'font-lock-keyword-face))
-  "Value of ‘font-lock-keywords’ in ‘bazel-mode’ at font lock level 1.")
+  "Value of ‘font-lock-keywords’ in ‘bazel-mode’ at font lock level 1.
+Only includes file directives.
+See Info node ‘(elisp) Levels of Font Lock’.")
 
 (defconst bazel-font-lock-keywords-2
   `(,@bazel-font-lock-keywords-1
-    ;; Include keywords and constants.  Keywords for BUILD files are the same as
-    ;; Starlark files.  Even if some of them are forbidden in BUILD files, they
-    ;; should be highlighted.  See
+    ;; Keywords for BUILD files are the same as Starlark files.  Even if some of
+    ;; them are forbidden in BUILD files, they should be highlighted.  See
     ;; https://github.com/bazelbuild/starlark/blob/master/spec.md.  “load” is
     ;; already included in level 1.
     (,(rx symbol-start
@@ -296,16 +299,19 @@ mentioned in the Buildifier source code at URL
               "with" "yield")
           symbol-end)
      . 'font-lock-warning-face)
+    ;; Highlight “fail”, like “signal” etc. in Lisp.
+    (,(rx symbol-start (group "fail") (* blank) ?\() 1 font-lock-warning-face)
     ;; Constants
     (,(rx symbol-start (or "True" "False" "None") symbol-end)
      . 'font-lock-constant-face))
-  "Value of ‘font-lock-keywords’ in ‘bazel-mode’ at font lock level 2.")
+  "Value of ‘font-lock-keywords’ in ‘bazel-mode’ at font lock level 2.
+Includes keywords and constants.
+See Info node ‘(elisp) Levels of Font Lock’.")
 
 (defconst bazel-font-lock-keywords-3
   `(,@bazel-font-lock-keywords-2
-    ;; Include builtin functions.  Some Starlark functions are exposed to BUILD
-    ;; files as builtins.  For details see
-    ;; https://bazel.build/reference/be/functions.
+    ;; Some Starlark functions are exposed to BUILD files as builtins.  For
+    ;; details see https://bazel.build/reference/be/functions.
     (,(rx line-start (or "package" "package_group" "exports_files") symbol-end)
      . 'font-lock-builtin-face)
     (,(rx symbol-start (group (or "glob" "select" "subpackages")) (* blank) ?\()
@@ -314,7 +320,9 @@ mentioned in the Buildifier source code at URL
     (bazel--find-target-name 2 'font-lock-variable-name-face prepend)
     ;; Magic comments
     (bazel--find-magic-comment 0 'font-lock-preprocessor-face prepend))
-  "Value of ‘font-lock-keywords’ in ‘bazel-mode’ at font lock level 3.")
+  "Value of ‘font-lock-keywords’ in ‘bazel-mode’ at font lock level 3.
+Includes builtin functions.
+See Info node ‘(elisp) Levels of Font Lock’.")
 
 (defconst bazel-font-lock-keywords bazel-font-lock-keywords-1
   "Default value of ‘font-lock-keywords’ in ‘bazel-mode’.")
@@ -345,7 +353,6 @@ mentioned in the Buildifier source code at URL
   "Syntax table for `bazel-mode'.")
 
 (defvar-keymap bazel-mode-map
-  :doc "Keymap for ‘bazel-mode’."
   "C-c C-b" #'bazel-build
   "C-c C-t" #'bazel-test
   "C-c C-c" #'bazel-coverage
@@ -395,7 +402,7 @@ This is the parent mode for the more specific modes
             nil :local)
   (when-let* ((filename buffer-file-name))
     ;; Initialize filename cache.
-    (bazel--repository-relative-name filename))
+    (bazel--repo-relative-name filename))
   nil)
 
 ;;;###autoload
@@ -438,6 +445,9 @@ This is the parent mode for the more specific modes
                        eos)
                    #'bazel-workspace-mode))
 
+(defvar-keymap bazel-module-mode-map
+  "C-c C-d" #'bazel-insert-dependency)
+
 ;;;###autoload
 (define-derived-mode bazel-module-mode bazel-mode "MODULE.bazel"
   "Major mode for editing Bazel module files."
@@ -462,8 +472,7 @@ This is the parent mode for the more specific modes
 ;;;###autoload
 (define-derived-mode bazel-repo-mode bazel-mode "REPO.bazel"
   "Major mode for editing REPO.bazel files."
-  ;; Buildifier doesn’t have special support for REPO.bazel files yet.
-  (setq bazel--buildifier-type 'default)
+  (setq bazel--buildifier-type 'repo)
   ;; In REPO.bazel files, we don’t have function definitions.  Instead, treat
   ;; directives (= Python statements) as functions.
   (setq-local beginning-of-defun-function #'python-nav-beginning-of-statement)
@@ -478,8 +487,7 @@ This is the parent mode for the more specific modes
 ;;;###autoload
 (define-derived-mode bazel-vendor-mode bazel-mode "VENDOR.bazel"
   "Major mode for editing VENDOR.bazel files."
-  ;; Buildifier doesn’t have special support for VENDOR.bazel files yet.
-  (setq bazel--buildifier-type 'default)
+  (setq bazel--buildifier-type 'vendor)
   ;; In VENDOR.bazel files, we don’t have function definitions.  Instead, treat
   ;; directives (= Python statements) as functions.
   (setq-local beginning-of-defun-function #'python-nav-beginning-of-statement)
@@ -522,7 +530,11 @@ See Info node ‘(emacs) Minibuffer History’,
 and see Info node ‘(elisp) Minibuffer History’.")
 
 (define-skeleton bazel-insert-dependency
-  "Insert a “bazel_dep” statement at point."
+  "Insert a “bazel_dep” statement at point.
+See URL ‘https://bazel.build/rules/lib/globals/module#bazel_dep’ for a
+description of “bazel_dep”.  Interactively, prompt for a module name
+from the Bazel Central Registry; see URL
+‘https://bazel.build/external/registry#bazel-central-registry’."
   ;; We store the BCR table in ‘v1’.  Note that ‘skeleton-insert’ evaluates the
   ;; interactor only when it’s first required (i.e., upon first encountering
   ;; ‘str’, unless passed to the skeleton function as argument), so we can
@@ -645,152 +657,22 @@ Return a hashtable mapping package names to their most recent versions."
   "Insert an “http_archive” statement at point.
 See URL ‘https://bazel.build/rules/lib/repo/http#http_archive’
 for a description of “http_archive”.  Interactively, prompt for
-an archive URL.  Attempt to detect repository name and prefix.
-Also add the date when the archive was likely last modified as a
-comment."
+an archive URL."
   "Archive download URL: "
   '(eval str t)                                 ; force prompt now
-  '(setq v1 (bazel--download-http-archive str)) ; (name hash prefix time)
   "http_archive(" \n
-  "name = \"" (or (nth 0 v1) '_) "\"," \n
-  "integrity = \"" (nth 1 v1) "\"," \n
-  (let ((prefix (nth 2 v1)))
-    (unless (string-empty-p prefix)
-      `(nil "strip_prefix = \"" ,prefix "\"," \n)))
+  "name = \"" _ "\"," \n
+  "integrity = \"" _ "\"," \n
+  "strip_prefix = \"" _ "\"," \n
   "urls = [" \n
-  ?\" str "\",  # " (format-time-string "%F" (nth 3 v1) t) \n
+  ?\" str "\"," \n
   "]," > \n
   ?\) >)
 
 (function-put #'bazel-insert-http-archive 'interactive-only t)
 (function-put #'bazel-insert-http-archive 'command-modes
               '(bazel-workspace-mode bazel-starlark-mode))
-
-(defun bazel--download-http-archive (url)
-  "Download and interpret HTTP archive at URL.
-Return a list (NAME INTEGRITY PREFIX TIME) for
-‘bazel-insert-http-archive’."
-  (declare (ftype (function (string) cons)))
-  (cl-check-type url string)
-  (let* ((temp-dir (make-temp-file "bazel-http-archive-" :directory))
-         (name (url-file-nondirectory url))
-         (archive-file (expand-file-name
-                        (if (string-empty-p name) "archive" name) temp-dir))
-         (reporter (make-progress-reporter
-                    (format-message "Downloading %s into %s..." url temp-dir)))
-         (coding-system-for-read 'no-conversion)
-         (coding-system-for-write 'no-conversion))
-    (url-copy-file url archive-file)
-    (progress-reporter-update reporter)
-    ;; The ‘bound-and-true-p’ check below won’t load ‘tramp-archive’, so load it
-    ;; manually here.
-    (require 'tramp-archive nil :noerror)
-    (let* ((archive-dir
-            ;; Prefer TRAMP’s archive support if available.
-            (if (bound-and-true-p tramp-archive-enabled)
-                (file-name-as-directory (file-name-unquote archive-file))
-              ;; Fall back to extracting the archive locally.
-              (let ((dir (expand-file-name "extract/" temp-dir)))
-                (make-directory dir)
-                (bazel--extract-archive archive-file dir)
-                (progress-reporter-update reporter)
-                dir)))
-           (archive-entries
-            (or (prog1 (directory-files-and-attributes
-                        archive-dir nil directory-files-no-dot-files-regexp)
-                  (progress-reporter-update reporter))
-                (user-error "Empty archive")))
-           (candidates
-            ;; Find directories in the archive.  If there’s more than one,
-            ;; prompt the user which prefix to strip.
-            (cl-loop for (name . attrs) in archive-entries
-                     when (eq (file-attribute-type attrs) t)
-                     ;; Put attribute list into text property so that
-                     ;; ‘completing-read’ won’t lose it.
-                     collect (propertize (file-name-as-directory name)
-                                         'attributes attrs)))
-           (prefix (cl-case (length candidates)
-                     (0 "")               ; no directories, prefix must be empty
-                     (1 (car candidates)) ; no need to prompt user
-                     (t (completing-read "Prefix to strip: " candidates
-                                         nil nil nil nil ""))))
-           (time (file-attribute-modification-time
-                  (if (string-empty-p prefix)
-                      ;; No prefix directory selected (or archive doesn’t
-                      ;; contain any directory), pick an arbitrary file for the
-                      ;; modification time.
-                      (cdar archive-entries)
-                    (get-text-property 0 'attributes prefix))))
-           (root-dir (expand-file-name prefix archive-dir))
-           (name (when-let* ((workspace (bazel--locate-workspace-file root-dir)))
-                   (with-temp-buffer
-                     (insert-file-contents workspace)
-                     (bazel-workspace-mode)
-                     (progress-reporter-update reporter)
-                     (bazel--workspace-name))))
-           (sha256 (with-temp-buffer
-                     (insert-file-contents-literally archive-file)
-                     (progress-reporter-update reporter)
-                     (secure-hash 'sha256 (current-buffer) nil nil :binary)))
-           (integrity
-            (concat "sha256-" (base64-encode-string sha256 :no-line-break))))
-      ;; We delete the temporary directory only when successful to make
-      ;; debugging easier.
-      (delete-directory temp-dir :recursive)
-      (progress-reporter-done reporter)
-      (list name integrity prefix time))))
-
-(defun bazel--extract-archive (file directory)
-  "Extract the archive FILE into DIRECTORY."
-  (declare (ftype (function (string string) null)))
-  (cl-check-type file string)
-  (cl-check-type directory string)
-  (when (or (file-remote-p file) (file-remote-p directory))
-    (user-error "Can't extract remote file %s" file))
-  ;; Prefer BSD tar if installed, as it supports more archive types.
-  (let ((program (cl-some #'executable-find '("bsdtar" "tar"))))
-    (unless program
-      (user-error "Don’t know how to extract %s" file))
-    (with-temp-buffer
-      (let ((status (call-process program nil t nil
-                                  "-x"
-                                  "-f" (file-name-unquote file)
-                                  "-C" (file-name-unquote directory))))
-        (unless (eql status 0)
-          (error "Program %s failed with status %s, output %s"
-                 program status (buffer-string))))))
-  nil)
-
-(defun bazel--workspace-name ()
-  "Return the name of the workspace.
-The current buffer should contain the contents of a Bazel
-WORKSPACE file.  Look around for a “workspace” statement and
-return its name.  See URL
-‘https://bazel.build/rules/lib/globals#workspace’."
-  (declare (ftype (function () (or null string))))
-  (save-excursion
-    (goto-char (point-min))
-    (cl-block nil
-      (let ((case-fold-search nil)
-            (search-spaces-regexp nil))
-        (while (progn (forward-comment (buffer-size))
-                      (re-search-forward (rx symbol-start "workspace(") nil t))
-          (forward-comment (buffer-size))
-          (unless (or (eobp) (python-syntax-comment-or-string-p))
-            (let ((begin (point))
-                  (end (progn (python-nav-end-of-statement) (point))))
-              (goto-char begin)
-              (while (progn (forward-comment (buffer-size))
-                            (re-search-forward
-                             (rx symbol-start "name" (* blank) ?= (* blank)
-                                 (group (any ?\" ?\'))
-                                 (group (+ (any "a-z" "A-Z" "0-9" ?_ ?- ?.)))
-                                 (backref 1))
-                             end t))
-                (let ((name (match-string-no-properties 2)))
-                  (unless (python-syntax-comment-or-string-p)
-                    (cl-return name))))
-              (goto-char end))))))))
+(make-obsolete #'bazel-insert-http-archive #'bazel-insert-dependency "v0.1.0")
 
 ;;;; ‘bazelrc-mode’
 
@@ -888,8 +770,8 @@ buffer, you can use the following keys:
     (with-current-buffer buffer
       (bazel-central-registry-mode)
       (tabulated-list-print))
-    (pop-to-buffer buffer)
-    nil))
+    (pop-to-buffer buffer))
+  nil)
 
 (defvar-keymap bazel-central-registry-mode-map
   "v" #'bazel-central-registry-visit-module)
@@ -938,12 +820,13 @@ This function (or its return value) can be used for the value
    ["Find BUILD file" bazel-find-build-file]
    ["Find WORKSPACE file" bazel-find-workspace-file]
    ["Find MODULE.bazel file" bazel-find-module-file]
+   ["Find REPO.bazel file" bazel-find-repo-file]
+   ["Find package directory" bazel-find-package-dir]
+   ["Find repository root directory" bazel-find-repo-root]
    ["Format buffer with Buildifier" bazel-buildifier
     (derived-mode-p 'bazel-mode)]
    ["Insert bazel_dep statement..." bazel-insert-dependency
     (derived-mode-p 'bazel-module-mode)]
-   ["Insert http_archive statement..." bazel-insert-http-archive
-    (derived-mode-p 'bazel-workspace-mode 'bazel-starlark-mode)]
    ["Browse the Bazel Central Registry..." bazel-central-registry])
  "Debugger (GDB)...")
 
@@ -958,7 +841,7 @@ Buildifier process for the current buffer.")
   "Flymake backend function for ‘bazel-mode’.
 Use REPORT-FN to report linter warnings found by Buildifier.  See
 URL
-‘https://github.com/bazelbuild/buildtools/blob/master/buildifier/README.md’
+‘https://github.com/bazel-contrib/buildtools/blob/main/buildifier/README.md’
 for how to install Buildifier.  The function ‘bazel-mode’ adds
 this function to ‘flymake-diagnostic-functions’.  See Info node
 ‘(Flymake) Backend functions’ for details about Flymake
@@ -1032,7 +915,7 @@ list."
   (cl-check-type filename (or string null))
   (append
    (and filename
-        (when-let* ((name (bazel--repository-relative-name filename)))
+        (when-let* ((name (bazel--repo-relative-name filename)))
           (list (concat "-path=" name))))
    (and type (list (concat "-type=" (symbol-name type))))))
 
@@ -1040,7 +923,7 @@ list."
   "Return Flymake diagnostics for the Buildifier report in OUTPUT-BUFFER.
 OUTPUT-BUFFER should contain a JSON report for the file visited
 by the current buffer as described in URL
-‘https://github.com/bazelbuild/buildtools/blob/master/buildifier/README.md#file-diagnostics-in-json’.
+‘https://github.com/bazel-contrib/buildtools/blob/main/buildifier/README.md#file-diagnostics-in-json’.
 All filenames in OUTPUT-BUFFER are ignored; all messages are
 attached to the current buffer.  Return a list of Flymake
 diagnostics; see Info node ‘(Flymake) Backend functions’ for
@@ -1065,7 +948,7 @@ details."
   "Return a Flymake diagnostic for the Buildifier WARNING.
 WARNING should be a hashtable containing a single warning, as
 described in URL
-‘https://github.com/bazelbuild/buildtools/blob/master/buildifier/README.md#file-diagnostics-in-json’."
+‘https://github.com/bazel-contrib/buildtools/blob/main/buildifier/README.md#file-diagnostics-in-json’."
   (declare (ftype (function (hash-table) t)))
   (cl-check-type warning hash-table)
   (let* ((case-fold-search nil)
@@ -1111,7 +994,7 @@ This gets added to ‘xref-backend-functions’."
        buffer-file-name
        ;; It only makes sense to find targets if we are in a repository,
        ;; otherwise we don’t know how to resolve absolute labels.
-       (bazel--repository-root buffer-file-name)
+       (bazel--repo-root buffer-file-name)
        'bazel-mode))
 
 (cl-defmethod xref-backend-identifier-at-point ((_backend (eql bazel-mode)))
@@ -1119,7 +1002,7 @@ This gets added to ‘xref-backend-functions’."
   ;; This only detects string literals representing labels.
   (when-let* ((identifier (bazel--string-at-point))
               (parsed-label (bazel--parse-label identifier)))
-    (cl-destructuring-bind (repository package target) parsed-label
+    (cl-destructuring-bind (repo package target) parsed-label
       ;; Save the current repository directory as text property in case the user
       ;; switches directories between this call and selecting a reference.
       ;; ‘xref-backend-definitions’ falls back to the current repository if the
@@ -1128,20 +1011,19 @@ This gets added to ‘xref-backend-functions’."
       ;; the current package if possible by canonicalizing the label.  We don’t
       ;; care about valid but exotic labels here, e.g., labels containing
       ;; newlines or backslashes.
-      (let* ((this-repository (and buffer-file-name
-                                   (bazel--repository-root buffer-file-name)))
+      (let* ((this-repo (and buffer-file-name
+                             (bazel--repo-root buffer-file-name)))
              (package
               (or package
-                  (and buffer-file-name this-repository
-                       (when-let* ((directory
-                                    (bazel--package-directory
-                                     buffer-file-name this-repository)))
-                         (bazel--package-name directory this-repository))))))
-        (propertize (bazel--canonical repository package target)
+                  (and buffer-file-name this-repo
+                       (when-let* ((dir (bazel--package-dir
+                                         buffer-file-name this-repo)))
+                         (bazel--package-name dir this-repo))))))
+        (propertize (bazel--canonical repo package target)
                     ;; The text property should really be called
                     ;; ‘bazel-repository’, but we stick to the old name since
                     ;; it’s technically public.
-                    'bazel-mode-workspace this-repository)))))
+                    'bazel-mode-workspace this-repo)))))
 
 (cl-defmethod xref-backend-definitions ((_backend (eql bazel-mode)) identifier)
   "Return locations where the Bazel target IDENTIFIER might be defined.
@@ -1151,23 +1033,20 @@ IDENTIFIER should be an XRef identifier returned by
   ;; Reparse the identifier so that users can invoke ‘xref-find-definitions’
   ;; and enter a label directly.
   (pcase (bazel--parse-label identifier)
-    (`(,repository ,package ,target)
-     (when-let* ((this-repository
+    (`(,repo ,package ,target)
+     (when-let* ((this-repo
                   (or (get-text-property 0 'bazel-mode-workspace identifier)
                       (and buffer-file-name
-                           (bazel--repository-root buffer-file-name))))
+                           (bazel--repo-root buffer-file-name))))
                  (package
                   (or package
                       (and buffer-file-name
-                           (when-let* ((directory
-                                        (bazel--package-directory
-                                         buffer-file-name this-repository)))
-                             (bazel--package-name directory
-                                                  this-repository)))))
-                 (root (bazel--external-repository repository this-repository))
+                           (when-let* ((dir (bazel--package-dir
+                                             buffer-file-name this-repo)))
+                             (bazel--package-name dir this-repo)))))
+                 (root (bazel--external-repo-root repo this-repo))
                  (location (bazel--target-location root package target)))
-       (list (xref-make (bazel--canonical repository package target)
-                        location))))))
+       (list (xref-make (bazel--canonical repo package target) location))))))
 
 (cl-defmethod xref-backend-identifier-completion-table
   ((_backend (eql bazel-mode)))
@@ -1176,6 +1055,7 @@ IDENTIFIER should be an XRef identifier returned by
 
 ;;;; Jumping from a source file to its consuming target
 
+;;;###autoload
 (defun bazel-show-consuming-target ()
   "Find the definition of the rule target consuming the current file.
 The current buffer must visit a file, and the file must be in a
@@ -1188,15 +1068,15 @@ file."
   (interactive)
   (let* ((source-file (or buffer-file-name
                           (user-error "Buffer doesn’t visit a file")))
-         (root (or (bazel--repository-root source-file)
+         (root (or (bazel--repo-root source-file)
                    (user-error "File is not in a Bazel repository")))
-         (directory (or (bazel--package-directory source-file root)
-                        (user-error "File is not in a Bazel package")))
-         (package (or (bazel--package-name directory root)
+         (dir (or (bazel--package-dir source-file root)
+                  (user-error "File is not in a Bazel package")))
+         (package (or (bazel--package-name dir root)
                       (user-error "File is not in a Bazel package")))
-         (build-file (or (bazel--locate-build-file directory)
+         (build-file (or (bazel--locate-build-file dir)
                          (user-error "No BUILD file found")))
-         (relative-file (file-relative-name source-file directory))
+         (relative-file (file-relative-name source-file dir))
          (case-fold-file (file-name-case-insensitive-p source-file))
          (target (or (bazel--consuming-target build-file relative-file
                                               case-fold-file nil)
@@ -1282,25 +1162,25 @@ Return nil if no consuming rule target was found."
               ;; Ensure we don’t loop forever if we ended up in a weird place.
               (goto-char end))))))))
 
-(defun bazel--target-location (repository package target)
+(defun bazel--target-location (repo package target)
   "Return an ‘xref-location’ for a Bazel target.
-The target is in the repository with root directory REPOSITORY
+The target is in the repository with root directory REPO
 and the package PACKAGE.  Its local name is TARGET.  If no target
 was found, return nil.  This function uses heuristics to find the
 target; in particular, it assumes that a target that looks like a
 valid file target is indeed a file target."
   (declare (ftype (function (string string string) (or xref-location null))))
-  (cl-check-type repository string)
+  (cl-check-type repo string)
   (cl-check-type package string)
   (cl-check-type target string)
-  (let* ((directory (expand-file-name package repository))
-         (filename (expand-file-name target directory)))
+  (let* ((dir (expand-file-name package repo))
+         (filename (expand-file-name target dir)))
     (if (file-exists-p filename)
         ;; A label that likely refers to a source file.
         (bazel--file-location filename)
       ;; A label that likely refers to a rule target.  Try to find the target
       ;; definition in the BUILD file of the package.
-      (when-let* ((build-file (bazel--locate-build-file directory)))
+      (when-let* ((build-file (bazel--locate-build-file dir)))
         (bazel--rule-target-location build-file target)))))
 
 ;;;; Completion support
@@ -1363,24 +1243,24 @@ only complete rule targets defined within the current buffer."
   ;; that we return point.
   (bazel--xref-location filename (lambda ())))
 
-(defun bazel--complete-files (prefix)
-  "Return file names in the current directory starting with PREFIX.
+(defun bazel--complete-files (directory prefix)
+  "Return file names in DIRECTORY starting with PREFIX.
 Exclude files that are normally not Bazel targets, such as
 directories and BUILD files.
 
 The returned file names have a ‘bazel-target-kind’ property of
 \"source file\"."
-  (declare (ftype (function (string) list)))
+  (declare (ftype (function (string string) list)))
+  (cl-check-type directory string)
   (cl-check-type prefix string)
   (let ((files ()))
-    (dolist (filename (file-name-all-completions prefix default-directory))
+    (dolist (filename (file-name-all-completions prefix directory))
       (and (not (directory-name-p filename))
            (not (member filename '("BUILD" "BUILD.bazel"
                                    "WORKSPACE" "WORKSPACE.bazel"
                                    "MODULE.bazel" "REPO.bazel" "VENDOR.bazel")))
            (not (equal (file-name-extension filename) "BUILD"))
            (not (string-prefix-p "bazel-" filename))
-           (file-regular-p filename)
            (push (propertize filename 'bazel-target-kind "source file") files)))
     (sort files #'string-lessp)))
 
@@ -1502,8 +1382,9 @@ This is a heuristic.  Return nil if the rule kind can’t be determined."
   (declare (ftype (function () t)))
   (bazel--is-test-target-p (bazel--target-kind)))
 
-;;;; Finding BUILD and WORKSPACE files
+;;;; Finding BUILD files and repository boundary files
 
+;;;###autoload
 (defun bazel-find-build-file ()
   "Find the BUILD file for the current package."
   (declare (ftype (function () null))
@@ -1512,15 +1393,16 @@ This is a heuristic.  Return nil if the rule kind can’t be determined."
   (let* ((source-file
           (or buffer-file-name default-directory
               (user-error "Buffer doesn’t visit a file or directory")))
-         (root (or (bazel--repository-root source-file)
+         (root (or (bazel--repo-root source-file)
                    (user-error "File is not in a Bazel repository")))
-         (directory (or (bazel--package-directory source-file root)
-                        (user-error "File is not in a Bazel package")))
-         (build-file (or (bazel--locate-build-file directory)
-                         (user-error "No BUILD file found"))))
+         (dir (or (bazel--package-dir source-file root)
+                  (file-name-directory source-file)))
+         (build-file (or (bazel--locate-build-file dir)
+                         (expand-file-name "BUILD.bazel" dir))))
     (find-file build-file))
   nil)
 
+;;;###autoload
 (defun bazel-find-workspace-file ()
   "Find the WORKSPACE file for the current Bazel repository."
   (declare (ftype (function () null))
@@ -1529,26 +1411,71 @@ This is a heuristic.  Return nil if the rule kind can’t be determined."
   (let* ((source-file
           (or buffer-file-name default-directory
               (user-error "Buffer doesn’t visit a file or directory")))
-         (root (or (bazel--repository-root source-file)
+         (root (or (bazel--repo-root source-file)
                    (user-error "File is not in a Bazel repository")))
-         (workspace-file
-          (or (bazel--locate-workspace-file root)
-              (user-error "No WORKSPACE file found"))))
+         (workspace-file (or (bazel--locate-workspace-file root)
+                             (expand-file-name "WORKSPACE.bazel" root))))
     (find-file workspace-file))
   nil)
 
+;;;###autoload
 (defun bazel-find-module-file ()
   "Find the MODULE.bazel file for the current Bazel workspace."
-  (declare (ftype (function () null)))
+  (declare (ftype (function () null))
+           (interactive-only t))
   (interactive)
   (let* ((source-file
           (or buffer-file-name default-directory
               (user-error "Buffer doesn’t visit a file or directory")))
-         (root (or (bazel--repository-root source-file)
+         (root (or (bazel--repo-root source-file)
                    (user-error "File is not in a Bazel workspace")))
-         (module-file (or (bazel--locate-file "MODULE.bazel" (list root))
-                          (user-error "No MODULE.bazel file found"))))
+         (module-file (expand-file-name "MODULE.bazel" root)))
     (find-file module-file))
+  nil)
+
+;;;###autoload
+(defun bazel-find-repo-file ()
+  "Find the REPO.bazel file for the current Bazel workspace."
+  (declare (ftype (function () null))
+           (interactive-only t))
+  (interactive)
+  (let* ((source-file
+          (or buffer-file-name default-directory
+              (user-error "Buffer doesn’t visit a file or directory")))
+         (root (or (bazel--repo-root source-file)
+                   (user-error "File is not in a Bazel workspace")))
+         (repo-file (expand-file-name "REPO.bazel" root)))
+    (find-file repo-file))
+  nil)
+
+;;;; Finding special directories
+
+;;;###autoload
+(defun bazel-find-package-dir ()
+  "Find the current Bazel package directory in a Dired buffer."
+  (declare (ftype (function () null))
+           (interactive-only t))
+  (interactive)
+  (let* ((file (or buffer-file-name default-directory
+                   (user-error "Buffer doesn’t visit a file or directory")))
+         (root (or (bazel--repo-root file)
+                   (user-error "File is not in a Bazel repository")))
+         (dir (or (bazel--package-dir file root)
+                  (user-error "File is not in a Bazel package"))))
+    (dired dir))
+  nil)
+
+;;;###autoload
+(defun bazel-find-repo-root ()
+  "Find the current repository’s root directory in a Dired buffer."
+  (declare (ftype (function () null))
+           (interactive-only t))
+  (interactive)
+  (let* ((file (or buffer-file-name default-directory
+                   (user-error "Buffer doesn’t visit a file or directory")))
+         (root (or (bazel--repo-root file)
+                   (user-error "File is not in a Bazel repository"))))
+    (dired root))
   nil)
 
 ;;;; ‘find-file-at-point’ support for ‘bazel-mode’
@@ -1562,8 +1489,8 @@ This gets added to ‘ffap-alist’."
   (declare (ftype (function (string) (or string null))))
   (cl-check-type filename string)
   (when-let* ((this-file (or buffer-file-name default-directory))
-              (main-root (bazel--repository-root this-file)))
-    (let ((external-roots (bazel--external-repository-roots main-root)))
+              (main-root (bazel--repo-root this-file)))
+    (let ((external-roots (bazel--external-repo-roots main-root)))
       (bazel--locate-file filename (cons main-root external-roots)))))
 
 ;;;; ‘find-file-at-point’ support for ‘bazelrc-mode’
@@ -1587,8 +1514,8 @@ Look for an imported file with the given NAME."
     (pcase name
       ((rx bos "%workspace%" (+ ?/) (let rest (+ nonl)))
        (when-let* ((source-file buffer-file-name)
-                   (repository (bazel--repository-root source-file)))
-         (let ((file-name (expand-file-name rest repository)))
+                   (root (bazel--repo-root source-file)))
+         (let ((file-name (expand-file-name rest root)))
            (and (file-exists-p file-name) file-name)))))))
 
 ;;;; Compilation support
@@ -1637,7 +1564,7 @@ to ‘compilation-mode-hook’ and ‘compilation-minor-mode-hook’.
 See Info node ‘(emacs) Compilation Mode’."
   (declare (ftype (function () null)))
   (when-let* ((dir (or compilation-directory default-directory))
-              (root (bazel--repository-root dir)))
+              (root (bazel--repo-root dir)))
     (setq-local compilation-search-path (cons root compilation-search-path)))
   nil)
 
@@ -1682,7 +1609,7 @@ This function is suitable for ‘compilation-finish-functions’."
                 (push (concat remote (file-name-quote file)) files)))))
         (when files
           ;; Only continue if we’re in a Bazel repository.
-          (when-let* ((root (bazel--repository-root default-directory)))
+          (when-let* ((root (bazel--repo-root default-directory)))
             ;; COVERAGE maps buffers to hashtables that in turn map line numbers
             ;; to ‘bazel--coverage’ structures.  We first collect coverage
             ;; information into this hashtable to correctly deal with duplicate
@@ -1692,8 +1619,8 @@ This function is suitable for ‘compilation-finish-functions’."
                 (with-temp-buffer
                   ;; Don’t bail out if the coverage file can’t be read.  Maybe
                   ;; it has already been garbage-collected.
-                  (when (ignore-error file-missing (insert-file-contents file))
-                    (bazel--parse-coverage root coverage))))
+                  (ignore-error file-missing (insert-file-contents file))
+                  (bazel--parse-coverage root coverage)))
               (maphash #'bazel--display-coverage coverage)))))))
   (when (and bazel-fix-visibility (string-prefix-p "exited abnormally" message))
     (with-current-buffer buffer
@@ -1710,10 +1637,15 @@ This function is suitable for ‘compilation-finish-functions’."
                       (+ digit) ?: (+ digit) ": "
                       (group
                        (+ nonl) "Visibility error:\n"
-                       "target '"
+                       (or "target" "alias") " '"
                        (group (+ (any "a-z" "A-Z" "0-9"
                                       ?- "!%@^_` #$&()*+,;<=>?[]{|}~/.:")))
-                       "' is not visible from\n"
+                       "' "
+                       (? "referring to target '"
+                          (+ (any "a-z" "A-Z" "0-9"
+                                  ?- "!%@^_` #$&()*+,;<=>?[]{|}~/.:"))
+                          "' ")
+                       "is not visible from\n"
                        "target '"
                        (group (+ (any "a-z" "A-Z" "0-9"
                                       ?- "!%@^_` #$&()*+,;<=>?[]{|}~/.:")))
@@ -1726,7 +1658,7 @@ This function is suitable for ‘compilation-finish-functions’."
                   infos)))
         (when infos
           ;; Only continue if we’re in a Bazel repository.
-          (when-let* ((root (bazel--repository-root default-directory)))
+          (when-let* ((root (bazel--repo-root default-directory)))
             (pcase-dolist (`(,source ,dest ,begin ,end) (nreverse infos))
               (bazel--add-visibility root source dest begin end ask)))))))
   nil)
@@ -1999,11 +1931,11 @@ change the visibility of the affected BUILD file."
   (cl-check-type begin natnum)
   (cl-check-type end natnum)
   (pcase (bazel--parse-label source)
-    (`(,src-repository ,(and (pred stringp) src-package) ,_)
+    (`(,src-repo ,(and (pred stringp) src-package) ,_)
      (pcase (bazel--parse-label destination)
-       (`(,(and (or 'nil "") dest-repository)
+       (`(,(and (or 'nil "") dest-repo)
           ,(and (pred stringp) dest-package) ,_)
-        (let ((value (bazel--canonical src-repository src-package "__pkg__")))
+        (let ((value (bazel--canonical src-repo src-package "__pkg__")))
           (when (or (not ask)
                     (progn
                       (pulse-momentary-highlight-region begin end)
@@ -2011,7 +1943,7 @@ change the visibility of the affected BUILD file."
                                                 value destination))))
             ;; We need to save the BUILD file first so that Buildozer doesn’t
             ;; stomp over unsaved changes.
-            (bazel--save-build-file root dest-repository dest-package)
+            (bazel--save-build-file root dest-repo dest-package)
             (let ((output (get-buffer-create "*Buildozer*"))
                   (command `(,@bazel-buildozer-command
                              "--" ,(concat "add visibility " value)
@@ -2022,15 +1954,15 @@ change the visibility of the affected BUILD file."
                 (temp-buffer-window-show output)))))))))
   nil)
 
-(defun bazel--save-build-file (root repository package)
+(defun bazel--save-build-file (root apparent-repo package)
   "Save the buffer visiting the BUILD file for PACKAGE.
-ROOT is the repository root directory of the current repository,
-and REPOSITORY is the repository containing PACKAGE."
+ROOT is the repository root directory of the current repository, and
+APPARENT-REPO is the apparent name of the repository containing PACKAGE."
   (declare (ftype (function (string string string) null)))
   (cl-check-type root string)
-  (cl-check-type repository (or null string))
+  (cl-check-type apparent-repo (or null string))
   (cl-check-type package string)
-  (when-let* ((external-root (bazel--external-repository repository root))
+  (when-let* ((external-root (bazel--external-repo-root apparent-repo root))
               (build-file (bazel--locate-build-file
                            (expand-file-name package external-root))))
     (save-some-buffers nil (lambda ()
@@ -2145,7 +2077,7 @@ the containing repository.  This function is suitable for
 ‘project-find-functions’."
   (declare (ftype (function (string) (or bazel-workspace null))))
   (cl-check-type directory string)
-  (when-let* ((root (bazel--repository-root directory)))
+  (when-let* ((root (bazel--repo-root directory)))
     (make-bazel-workspace :root root)))
 
 (cl-defmethod project-root ((project bazel-workspace))
@@ -2154,7 +2086,7 @@ the containing repository.  This function is suitable for
 
 (cl-defmethod project-external-roots ((project bazel-workspace))
   "Return the external repository roots of the Bazel repository PROJECT."
-  (bazel--external-repository-roots (bazel-workspace-root project)))
+  (bazel--external-repo-roots (bazel-workspace-root project)))
 
 (cl-defmethod project-ignores ((project bazel-workspace) dir)
   "Return glob patterns for files to be ignored in a Bazel repository PROJECT.
@@ -2166,38 +2098,42 @@ See URL ‘https://bazel.build/run/bazelrc#bazelignore’."
     "./bazel-*"
     ,@(cl-call-next-method project dir)))
 
-(defun bazel--bazelignore-patterns (repository-root)
-  "Parse a .bazelignore file in REPOSITORY-ROOT.
+(defun bazel--bazelignore-patterns (repo-root)
+  "Parse a .bazelignore file in REPO-ROOT.
+REPO-ROOT is the directory or file name of a Bazel repository root
+directory.
 Return a list of glob patterns for ‘project-ignores’.
 Return nil if no .bazelignore file exists."
   (declare (ftype (function (string) list)))
-  (cl-check-type repository-root string)
+  (cl-check-type repo-root string)
   (with-temp-buffer
     ;; Bazel always treats .bazelignore files as UTF-8,
     ;; cf. https://github.com/bazelbuild/bazel/blob/09c621e4cf5b968f4c6cdf905ab142d5961f9ddc/src/main/java/com/google/devtools/build/lib/skyframe/IgnoredPackagePrefixesFunction.java#L52.
     (let ((coding-system-for-read 'utf-8)
           (format-alist nil)
           (after-insert-file-functions nil)
-          (bazelignore-file (expand-file-name ".bazelignore" repository-root))
+          (inhibit-modification-hooks t)
+          (bazelignore-file (expand-file-name ".bazelignore" repo-root))
           (patterns ()))
       ;; It’s not a critical error if the .bazelignore file doesn’t exist or we
       ;; can’t read it.
-      (when (ignore-error file-error (insert-file-contents bazelignore-file))
-        ;; Replicate behavior of
-        ;; https://github.com/bazelbuild/bazel/blob/09c621e4cf5b968f4c6cdf905ab142d5961f9ddc/src/main/java/com/google/devtools/build/lib/skyframe/IgnoredPackagePrefixesFunction.java#L122-L127.
-        (while (not (eobp))
-          (unless (or (eolp) (eq (following-char) ?#))
-            ;; This glob pattern isn’t quite correct if the line contains
-            ;; wildcard characters, but we have no way to escape them.
-            (push (concat "./" (file-name-as-directory
-                                (buffer-substring-no-properties
-                                 (point) (line-end-position))))
-                  patterns))
-          (forward-line))
-        (nreverse patterns)))))
+      (ignore-error file-error (insert-file-contents bazelignore-file))
+      ;; Replicate behavior of
+      ;; https://github.com/bazelbuild/bazel/blob/09c621e4cf5b968f4c6cdf905ab142d5961f9ddc/src/main/java/com/google/devtools/build/lib/skyframe/IgnoredPackagePrefixesFunction.java#L122-L127.
+      (while (not (eobp))
+        (unless (or (eolp) (eq (following-char) ?#))
+          ;; This glob pattern isn’t quite correct if the line contains
+          ;; wildcard characters, but we have no way to escape them.
+          (push (concat "./" (file-name-as-directory
+                              (buffer-substring-no-properties
+                               (point) (line-end-position))))
+                patterns))
+        (forward-line))
+      (nreverse patterns))))
 
 ;;;; Commands to build and run code using Bazel
 
+;;;###autoload
 (defun bazel-build (target)
   "Build a Bazel TARGET."
   (declare (ftype (function (string) null)))
@@ -2206,6 +2142,7 @@ Return nil if no .bazelignore file exists."
   (bazel--run-bazel-command "build" target)
   nil)
 
+;;;###autoload
 (defun bazel-compile-current-file ()
   "Compile the file that the current buffer visits with Bazel."
   (declare (ftype (function () null)))
@@ -2218,6 +2155,7 @@ Return nil if no .bazelignore file exists."
     (bazel--compile "build" "--compile_one_dependency" "--" relative-name))
   nil)
 
+;;;###autoload
 (defun bazel-run (target)
   "Build and run a Bazel TARGET."
   (declare (ftype (function (string) null)))
@@ -2226,6 +2164,7 @@ Return nil if no .bazelignore file exists."
   (bazel--run-bazel-command "run" target)
   nil)
 
+;;;###autoload
 (defun bazel-test (target)
   "Build and run a Bazel test TARGET."
   (declare (ftype (function (string) null)))
@@ -2234,6 +2173,7 @@ Return nil if no .bazelignore file exists."
   (bazel--run-bazel-command "test" target)
   nil)
 
+;;;###autoload
 (defun bazel-test-at-point ()
   "Run the test case at point."
   (declare (ftype (function () null))
@@ -2241,15 +2181,15 @@ Return nil if no .bazelignore file exists."
   (interactive)
   (let* ((source-file (or buffer-file-name
                           (user-error "Buffer doesn’t visit a file")))
-         (root (or (bazel--repository-root source-file)
+         (root (or (bazel--repo-root source-file)
                    (user-error "File is not in a Bazel repository")))
-         (directory (or (bazel--package-directory source-file root)
-                        (user-error "File is not in a Bazel package")))
-         (package (or (bazel--package-name directory root)
+         (dir (or (bazel--package-dir source-file root)
+                  (user-error "File is not in a Bazel package")))
+         (package (or (bazel--package-name dir root)
                       (user-error "File is not in a Bazel package")))
-         (build-file (or (bazel--locate-build-file directory)
+         (build-file (or (bazel--locate-build-file dir)
                          (user-error "No BUILD file found")))
-         (relative-file (file-relative-name source-file directory))
+         (relative-file (file-relative-name source-file dir))
          (case-fold-file (file-name-case-insensitive-p source-file))
          (target (or (bazel--consuming-target build-file relative-file
                                               case-fold-file :only-tests)
@@ -2262,6 +2202,7 @@ Return nil if no .bazelignore file exists."
                     (bazel--canonical nil package target)))
   nil)
 
+;;;###autoload
 (defun bazel-coverage (target)
   "Run Bazel test TARGET with coverage instrumentation enabled."
   (declare (ftype (function (string) null)))
@@ -2304,15 +2245,15 @@ targets."
   (let* ((file-name
           (or buffer-file-name default-directory
               (user-error "Buffer doesn’t visit a file or directory")))
-         (repository-root (or (bazel--repository-root file-name)
-                              (user-error "File is not in a Bazel repository")))
-         (directory (or (bazel--package-directory file-name repository-root)
-                        (user-error "File is not in a Bazel package")))
-         (package-name (or (bazel--package-name directory repository-root)
+         (repo-root (or (bazel--repo-root file-name)
+                        (user-error "File is not in a Bazel repository")))
+         (dir (or (bazel--package-dir file-name repo-root)
+                  (user-error "File is not in a Bazel package")))
+         (package-name (or (bazel--package-name dir repo-root)
                            (user-error "File is not in a Bazel package")))
          (table (bazel--target-completion-table :pattern only-tests))
          (default (bazel--target-completion-default
-                   buffer-file-name repository-root package-name only-tests)))
+                   buffer-file-name repo-root package-name only-tests)))
     (completing-read (format-prompt prompt default) table nil nil nil
                      'bazel-target-history default)))
 
@@ -2328,10 +2269,10 @@ was found."
   (cl-check-type root string)
   (cl-check-type package string)
   (when source-file
-    (let* ((directory (file-name-as-directory (expand-file-name package root)))
-           (relative-file (file-relative-name source-file directory))
+    (let* ((dir (file-name-as-directory (expand-file-name package root)))
+           (relative-file (file-relative-name source-file dir))
            (case-fold-file (file-name-case-insensitive-p source-file)))
-      (when-let* ((build-file (bazel--locate-build-file directory))
+      (when-let* ((build-file (bazel--locate-build-file dir))
                   (target (bazel--consuming-target build-file relative-file
                                                    case-fold-file only-tests)))
         (bazel--canonical nil package target)))))
@@ -2400,20 +2341,35 @@ See URL ‘https://pkg.go.dev/testing’."
            ;; aren’t compatible.
            (concat "^\\Q" (match-string-no-properties 1) "\\E$")))))
 
+;;;; Debugging functions
+
+(defun bazel-clear-caches ()
+  "Clear all caches used by the ‘bazel’ library.
+You can run this command if the ‘bazel’ library misbehaves due to stale
+caches."
+  (declare (ftype (function () null)))
+  (interactive)
+  (defvar bazel--repo-relative-name)  ; defined below
+  (clrhash bazel--repo-relative-name)
+  (setf (multisession-value bazel--central-registry) nil)
+  (multisession-delete bazel--central-registry)
+  (defvar bazel--repo-mappings)  ; defined below
+  (clrhash bazel--repo-mappings)
+  nil)
+
 ;;;; Utility functions to work with Bazel repositories
 
-(defun bazel--repository-root (file-name)
+(defun bazel--repo-root (file-name)
   "Find the root of the Bazel repository containing FILE-NAME.
 If FILE-NAME is not in a Bazel repository, return nil.  Otherwise,
 the return value is a directory name.  FILE-NAME can be a file or
 directory name."
   (declare (ftype (function (string) (or string null))))
   (cl-check-type file-name string)
-  (when-let* ((result (locate-dominating-file file-name
-                                              #'bazel--repository-root-p)))
+  (when-let* ((result (locate-dominating-file file-name #'bazel--repo-root-p)))
     (file-name-as-directory result)))
 
-(defun bazel--repository-root-p (directory)
+(defun bazel--repo-root-p (directory)
   "Return non-nil if DIRECTORY is a Bazel repository root directory.
 DIRECTORY can be a directory or file name."
   (declare (ftype (function (string) t)))
@@ -2422,52 +2378,50 @@ DIRECTORY can be a directory or file name."
    for marker in '("MODULE.bazel" "REPO.bazel" "WORKSPACE" "WORKSPACE.bazel")
    thereis (file-exists-p (expand-file-name marker directory))))
 
-(defvar bazel--repository-relative-name (make-hash-table :test #'equal)
-  "Cache for the function ‘bazel--repository-relative-name’.
+(defvar bazel--repo-relative-name (make-hash-table :test #'equal)
+  "Cache for the function ‘bazel--repo-relative-name’.
 Maps filenames to their equivalents relative to the Bazel
 repository root.")
 
-(defun bazel--repository-relative-name (file)
+(defun bazel--repo-relative-name (file)
   "Return FILE as relative to its Bazel repository root.
 Return nil if FILE is not in a Bazel repository.  If
 ‘non-essential’ is non-nil, avoid hitting the filesystem;
 instead, look up FILE in a cache, so the results might be stale."
   (declare (ftype (function (string) (or string null))))
   (cl-check-type file string)
-  (let ((cache bazel--repository-relative-name))
+  (let ((cache bazel--repo-relative-name))
     (if non-essential
         (gethash file cache)
       (puthash file
-               (when-let* ((root (bazel--repository-root file)))
+               (when-let* ((root (bazel--repo-root file)))
                  (file-relative-name file root))
                cache))))
 
-(defun bazel--package-directory (file-name repository-root)
+(defun bazel--package-dir (file-name repo-root)
   "Return the Bazel package directory for FILE-NAME under REPOSITORY-ROOT.
 If FILE-NAME is not in a Bazel package, return nil.  FILE-NAME
-and REPOSITORY-ROOT can be file or directory names."
+and REPO-ROOT can be file or directory names."
   (declare (ftype (function (string string) (or string null))))
   (cl-check-type file-name string)
-  (cl-check-type repository-root string)
+  (cl-check-type repo-root string)
   (locate-dominating-file file-name
-                          (lambda (directory)
+                          (lambda (dir)
                             ;; Don’t search beyond repository root.
-                            (and (file-in-directory-p directory repository-root)
-                                 (bazel--package-directory-p directory)))))
+                            (and (file-in-directory-p dir repo-root)
+                                 (bazel--package-dir-p dir)))))
 
-(defun bazel--package-name (build-file-directory repository-root)
-  "Return the Bazel package name for BUILD-FILE-DIRECTORY.
-BUILD-FILE-DIRECTORY must be a Bazel package, i.e., it must
-contain a BUILD file.  REPOSITORY-ROOT is the Bazel repository
-root directory.  BUILD-FILE-DIRECTORY and REPOSITORY-ROOT can be
-directory or file names."
+(defun bazel--package-name (package-dir repo-root)
+  "Return the Bazel package name for BUILD-FILE-DIR.
+PACKAGE-DIR must be a Bazel package directory, i.e., it must contain a
+BUILD file.  REPO-ROOT is the Bazel repository root directory.
+PACKAGE-DIR and REPO-ROOT can be directory or file names."
   (declare (ftype (function (string string) (or string null))))
-  (cl-check-type build-file-directory string)
-  (cl-check-type repository-root string)
-  (cond ((file-equal-p repository-root build-file-directory) "")
-        ((file-in-directory-p build-file-directory repository-root)
-         (let ((package-name
-                (file-relative-name build-file-directory repository-root)))
+  (cl-check-type package-dir string)
+  (cl-check-type repo-root string)
+  (cond ((file-equal-p repo-root package-dir) "")
+        ((file-in-directory-p package-dir repo-root)
+         (let ((package-name (file-relative-name package-dir repo-root)))
            ;; Only return package-name if we can confirm it is the local
            ;; relative file name of a BUILD file.
            (and package-name
@@ -2476,7 +2430,7 @@ directory or file names."
                 (not (string-prefix-p "." package-name))
                 (directory-file-name package-name))))))
 
-(defun bazel--package-directory-p (directory)
+(defun bazel--package-dir-p (directory)
   "Return non-nil if DIRECTORY is a Bazel package directory.
 This doesn’t check whether DIRECTORY is within a Bazel repository.
 DIRECTORY can be a directory or file name."
@@ -2485,42 +2439,43 @@ DIRECTORY can be a directory or file name."
   (and (file-directory-p directory)
        (bazel--locate-build-file directory)))
 
-(defun bazel--external-repository (repository-name this-repository-root)
-  "Return the repository root of an external repository.
-REPOSITORY-NAME should be either a string naming an external
-repository, or nil to refer to the current repository.
-THIS-REPOSITORY-ROOT should be the name of the current repository
-root directory, as returned by ‘bazel--repository-root’.  The
-return value is a directory name or nil if the repository root can’t be
-determined for any reason."
+(defun bazel--external-repo-root (apparent-repo this-repo-root)
+  "Return the repository root directory of an external repository.
+APPARENT-REPO should be either the apparent name of an external
+repository, or nil to refer to the current repository.  THIS-REPO-ROOT
+should be the name of the current repository root directory, as returned
+by ‘bazel--repo-root’.  The return value is a directory name or nil if
+the repository root directory can’t be determined for any reason."
   (declare (ftype (function ((or null string) string) string)))
-  (cl-check-type repository-name (or null string))
-  (cl-check-type this-repository-root string)
-  (cl-assert (not (string-empty-p repository-name)))
-  (if repository-name
+  (cl-check-type apparent-repo (or null string))
+  (cl-check-type this-repo-root string)
+  (cl-assert (not (string-empty-p apparent-repo)))
+  (if apparent-repo
       ;; See https://bazel.build/remote/output-directories for some overview of
       ;; the Bazel directory layout.  Empirically, the directory
       ;; $(readlink ROOT/bazel-out)/../../../external/REPOSITORY is a symlink to
-      ;; the repository root of the external repository REPOSITORY; see
+      ;; the repository root of the external repository with canonical name
+      ;; REPOSITORY; see
       ;; https://bazel.build/remote/output-directories#layout-diagram.  Again,
       ;; this is a heuristic, and should work for the common case.  In
       ;; particular, we don’t want to shell out to “bazel info workspace” here,
       ;; because that might block indefinitely if another Bazel instance holds
       ;; the lock.  We don’t check whether the directory exists, because it’s
       ;; generated and cached when needed.
-      (when-let* ((dir (bazel--external-repository-dir this-repository-root)))
-        (file-name-as-directory (expand-file-name repository-name dir)))
-    (file-name-as-directory this-repository-root)))
+      (when-let* ((parent (bazel--external-repo-parent-dir this-repo-root))
+                  (canonical (bazel--map-repo this-repo-root apparent-repo)))
+        (file-name-as-directory (expand-file-name canonical parent)))
+    (file-name-as-directory this-repo-root)))
 
-(defun bazel--external-repository-dir (root)
+(defun bazel--external-repo-parent-dir (root)
   "Return a directory name for the parent directory of the external repositories.
 ROOT should be the name or file name of the main repository root
-directory as returned by ‘bazel--repository-root’.  Return nil if the
+directory as returned by ‘bazel--repo-root’.  Return nil if the
 external repository directory can’t be determined for any reason; but a
 non-nil return value is no guarantee that the directory exists."
   (declare (ftype (function (string) (or string null))))
   (cl-check-type root string)
-  ;; See the commentary in ‘bazel--external-repository’ for how to find external
+  ;; See the commentary in ‘bazel--external-repo’ for how to find external
   ;; repositories.
   (when-let* ((output-dir (file-chase-links (expand-file-name "bazel-out" root)))
               (main-exec-root (file-name-parent-directory output-dir))
@@ -2528,13 +2483,13 @@ non-nil return value is no guarantee that the directory exists."
               (output-base (file-name-parent-directory exec-root)))
     (file-name-as-directory (expand-file-name "external" output-base))))
 
-(defun bazel--external-repository-roots (main-root)
+(defun bazel--external-repo-roots (main-root)
   "Return the directory names of the external repository roots.
 MAIN-ROOT should be the name or file name of the main repository
-root directory as returned by ‘bazel--repository-root’."
+root directory as returned by ‘bazel--repo-root’."
   (declare (ftype (function (string) list)))
   (cl-check-type main-root string)
-  (when-let* ((dir (bazel--external-repository-dir main-root)))
+  (when-let* ((parent (bazel--external-repo-parent-dir main-root)))
     (let ((case-fold-search nil)
           (search-spaces-regexp nil))
       (mapcar
@@ -2542,13 +2497,120 @@ root directory as returned by ‘bazel--repository-root’."
        ;; If there’s no external repository directory, don’t signal an error.
        (ignore-error file-missing
          (directory-files
-          dir :full
+          parent :full
           ;; https://bazel.build/rules/lib/globals/module#parameters-8 states
           ;; that module names may only contain letters, numbers, underscores,
           ;; hyphens, and dots.  We also include the plus sign since it’s part
           ;; of canonical repository names.
           (rx bos (any ?+ "A-Z" "a-z") (* (any ?+ ?- ?. ?_ "A-Z" "a-z" "0-9"))
               eos)))))))
+
+(defun bazel--map-repo (repo-root apparent-name)
+  "Map apparent to canonical repository name.
+REPO-ROOT is the directory name or directory file name of a Bazel
+repository, and APPARENT-NAME is the name of a repository as it appears
+to the main repository in REPO-ROOT.  Return a heuristic for the
+canonical repository name.  Neither the apparent nor the canonical name
+start with ‘@’ signs."
+  (declare (ftype (function (string string) string)))
+  (cl-check-type repo-root string)
+  (cl-check-type apparent-name string)
+  (cl-assert (not (string-empty-p apparent-name)))
+  (if-let* ((mapping (bazel--repo-mapping repo-root)))
+      (gethash apparent-name mapping)
+    ;; Normally, we shouldn’t get here.  Display a warning and try some
+    ;; best-effort heuristics.
+    (lwarn '(bazel map-repo) (if non-essential :debug :warning)
+           "No mapping for repository %s in repository %s found"
+           apparent-name (abbreviate-file-name repo-root))
+    ;; The magic ‘bazel_tools’ repository typically maps to itself.
+    (if (string-equal apparent-name "bazel_tools") "bazel_tools"
+      ;; If all else fails, try the typical mapping: the canonical name is the
+      ;; apparent name with a plus sign appended.
+      (concat apparent-name "+"))))
+
+(defvar bazel--repo-mappings (make-hash-table :test #'equal)
+  "Cached repository mappings.
+This is a two-level hashtable that maps repository root directory names
+to hashtables mapping apparent repository names to canonical repository
+names.  The mappings are always for the main repository.")
+
+(defun bazel--repo-mapping (root)
+  "Obtain the repository mapping for the main repository in ROOT.
+ROOT is the directory name or directory file name of a Bazel repository.
+Return a hashtable mapping apparent to canonical repository names, or
+nil if the repository mapping can’t be determined."
+  (declare (ftype (function (string) (or hash-table null))))
+  (cl-check-type root string)
+  ;; Canonicalize the directory to an absolute directory name.
+  (let ((dir (file-name-as-directory (expand-file-name root))))
+    (or (gethash dir bazel--repo-mappings)  ; try the cache first
+        ;; If we’re performing an essential task, ask Bazel for the mapping.
+        ;; Note that ‘bazel--fetch-repo-mapping’ will store the mapping in the
+        ;; cache.
+        (unless non-essential (bazel--fetch-repo-mapping dir))
+        ;; If we got here, at least display a warning.
+        (ignore (lwarn '(bazel repo-mapping) (if non-essential :debug :warning)
+                       "Couldn’t determine repository mapping for repository %s"
+                       (abbreviate-file-name root))))))
+
+(define-error 'bazel--process-failed "Process failed")
+
+(defun bazel--fetch-repo-mapping (root)
+  "Obtain the repository mapping for the main repository in ROOT.
+ROOT is the directory name or directory file name of a Bazel repository.
+Return a hashtable mapping apparent to canonical repository names, or
+nil if the repository mapping can’t be determined.  Unlike
+‘bazel--repo-mapping’, this function always queries Bazel for the
+repository mapping."
+  (declare (ftype (function (string) (or hash-table null))))
+  (cl-check-type root string)
+  ;; Canonicalize the directory to an absolute directory name.
+  (let ((dir (file-name-as-directory (expand-file-name root)))
+        (command `(,@bazel-command
+                   ,@(when non-essential
+                       '("--noblock_for_lock" "--preemptible"))
+                   "--quiet" "mod" "--lockfile_mode=off" "dump_repo_mapping"
+                   "")))  ; "" denotes the main repository
+    (condition-case error
+        (with-delayed-message
+            (0.2 (format-message "Fetching repository mapping for %s..."
+                                 (abbreviate-file-name root)))
+          (with-temp-buffer
+            (let* ((coding-system-for-read 'utf-8-unix)
+                   (coding-system-for-write 'utf-8-unix)
+                   (default-directory dir) ; run Bazel on the correct host
+                   (status (apply #'process-file (car command) nil '(t nil) nil
+                                  (cdr command))))
+              (unless (eql status 0)
+                (signal 'bazel--process-failed (list status)))
+              ;; If possible, invalidate the cache entry whenever the
+              ;; MODULE.bazel file changes.
+              (ignore-error file-notify-error
+                (file-notify-add-watch
+                 (expand-file-name "MODULE.bazel" dir)
+                 '(change) #'bazel--invalidate-repo-mapping))
+              (goto-char (point-min))
+              (puthash dir (cl-the hash-table (bazel--json-parse-buffer))
+                       bazel--repo-mappings))))
+      ((file-error bazel--process-failed)
+       (lwarn '(bazel repo-mapping) (if non-essential :debug :warning)
+              "Command %S in directory %s failed: %s"
+              command (abbreviate-file-name dir)
+              (error-message-string error))
+       nil))))
+
+(defun bazel--invalidate-repo-mapping (event)
+  "Invalidate a repository mapping.
+This is a file notification handler that gets called when a MODULE.bazel
+file changes.  EVENT is a file notification event.
+See Info node ‘(elisp) File Notifications’."
+  (declare (ftype (function (cons) null)))
+  (when-let* ((root (file-name-directory (caddr event))))
+    ;; Canonicalize the directory to an absolute directory name.
+    (remhash (file-name-as-directory (expand-file-name root))
+             bazel--repo-mappings))
+  nil)
 
 ;;;; Utility functions for target completion
 
@@ -2570,12 +2632,12 @@ the returned completion table can access the filesystem."
   ;; We return a completion function so that we don’t have to find all targets
   ;; eagerly.  See Info node ‘(elisp) Programmed Completion’.
   (bazel--target-completion-table-with-metadata
-   (when-let* ((directory default-directory))
+   (when-let* ((dir default-directory))
      (lambda (string predicate action)
        (cl-check-type string string)
        (cl-check-type predicate (or function null))
-       (when-let* ((root (bazel--repository-root directory))
-                   (package (bazel--package-name directory root)))
+       (when-let* ((root (bazel--repo-root dir))
+                   (package (bazel--package-name dir root)))
          (let ((case-fold-search completion-ignore-case)
                (search-spaces-regexp nil))
            ;; We dynamically generate and use a helper completion table based on
@@ -2621,10 +2683,8 @@ completion to test targets.  This is a helper function for
      ;; Completion for external repository names.  Also include the main (empty)
      ;; repository here.
      (bazel--completion-table-with-prefix prefix
-       (completion-table-merge
-        (when-let* ((dir (bazel--external-repository-dir root)))
-          (bazel--target-repository-completion-table dir))
-        '("//"))))
+       (completion-table-merge (bazel--target-repo-completion-table root)
+                               '("//"))))
     ((rx bos (let prefix (* (not (any ?:))) "/...:"))
      ;; Combination of package wildcard and target wildcard.
      (when pattern
@@ -2634,14 +2694,13 @@ completion to test targets.  This is a helper function for
      ;; A single slash, optionally preceded by a repository reference, can only
      ;; be completed to “//”.
      (bazel--completion-table-with-prefix prefix '("//")))
-    ((rx bos (? ?@ (let repository (* (not (any ?: ?/))))) "//" eos)
+    ((rx bos (? ?@ (let repo (* (not (any ?: ?/))))) "//" eos)
      ;; In the repository root, offer “:” to start completing rule targets, as
      ;; well as subpackages.
      (bazel--completion-table-with-prefix string
        (completion-table-merge
         '(":")
-        (bazel--target-package-completion-table root (or repository "") ""
-                                                pattern))))
+        (bazel--target-package-completion-table root (or repo "") "" pattern))))
     ((rx bos (let prefix (* (not (any ?:))) ?/) "..." eos)
      ;; A package wildcard may optionally be followed by a target wildcard.
      (when pattern
@@ -2651,17 +2710,16 @@ completion to test targets.  This is a helper function for
      (when pattern
        (bazel--completion-table-with-prefix prefix '("..."))))
     ((rx bos
-         (? ?@ (let repository (+ (not (any ?: ?/))))) "//"
+         (? ?@ (let repo (+ (not (any ?: ?/))))) "//"
          (let pkg (+ (not (any ?:)))) ?/
          eos)
      ;; A full package name followed by a slash must be followed by a package
      ;; name or wildcard.
      (bazel--completion-table-with-prefix string
-       (bazel--target-package-completion-table root (or repository "") pkg
-                                               pattern)))
+       (bazel--target-package-completion-table root (or repo "") pkg pattern)))
     ((rx bos
          (let prefix
-           (? ?@ (let repository (* (not (any ?: ?/))))) "//"
+           (? ?@ (let repo (* (not (any ?: ?/))))) "//"
            (let pkg (* (not (any ?:))))
            ?:)
          (* (not (any ?:)))
@@ -2669,17 +2727,16 @@ completion to test targets.  This is a helper function for
      ;; Absolute target label prefix, including the colon.  Must complete to a
      ;; target label.
      (bazel--completion-table-with-prefix prefix
-       (bazel--target-completion-table-2 root (or repository "") pkg pattern
+       (bazel--target-completion-table-2 root (or repo "") pkg pattern
                                          only-tests nil)))
     ((rx bos
-         (let prefix (? ?@ (let repository (* (not (any ?: ?/))))) "//")
+         (let prefix (? ?@ (let repo (* (not (any ?: ?/))))) "//")
          (+ (not (any ?:)))
          eos)
      ;; Absolute package prefix, without colon.  Must complete to a package
      ;; name.
      (bazel--completion-table-with-prefix prefix
-       (bazel--target-package-completion-table root (or repository "") ""
-                                               pattern)))
+       (bazel--target-package-completion-table root (or repo "") "" pattern)))
     ((rx bos (let prefix ?:) (* (not (any ?:))) eos)
      ;; Target pattern relative to the current package.
      (bazel--completion-table-with-prefix prefix
@@ -2740,78 +2797,59 @@ nil, which is interpreted as an always-true predicate."
                             (lambda (,arg) nil nil ,@body)))
          nil))))
 
-(defun bazel--target-repository-completion-table (root)
+(defun bazel--target-repo-completion-table (root)
   "Return a target completion table for external repository names.
-ROOT is the parent directory of the external repositories as
-returned by ‘bazel--external-repository-dir’.  This is a helper
-function for ‘bazel--target-completion-table’."
+ROOT is the main repository root directory.  This is a helper function
+for ‘bazel--target-completion-table’."
   (declare (ftype (function (string) t)))
   (cl-check-type root string)
   (lambda (string predicate action)
     (cl-check-type string string)
     (cl-check-type predicate (or null function))
-    ;; Restrict completions to valid repository names.
-    (let ((completion-regexp-list
-           (cons (rx bos (+ (any "A-Z" "a-z" "0-9" ?_ ?- ?.)) eos)
-                 completion-regexp-list)))
-      (bazel--make-conjunction predicate candidate
-        (bazel--target-completion-directory-p candidate))
-      ;; The file name completion functions return directory names for
-      ;; directories, so we turn them back into directory filenames, otherwise
-      ;; the target syntax ‘@foo’ wouldn’t work.
-      (ignore-error file-error
-        (pcase action
-          ('nil
-           (when-let* ((name (file-name-completion string root predicate)))
-             (let ((result (directory-file-name name)))
-               ;; Fulfill the contract of ‘try-completion’.
-               (if (string-equal result string) t result))))
-          ('t
-           (pcase (cl-loop for cand in (file-name-all-completions string root)
-                           if (funcall predicate cand)
-                           collect (directory-file-name cand))
-             (`(,(and candidate (pred (string-equal string))))
-              ;; A single exact match; offer root package as well.
-              (list candidate (concat candidate "//")))
-             (candidates candidates)))
-          ('lambda
-            ;; The target ‘@foo’ is a shorthand for ‘@foo//:foo’.  We don’t
-            ;; check for the existence of the ‘foo’ target here.
-            (and (not (string-empty-p string))
-                 (not (directory-name-p string))
-                 (file-accessible-directory-p
-                  (expand-file-name string root))
-                 (funcall predicate (file-name-as-directory string))))
-          (`(boundaries . ,suffix)
-           `(boundaries 0 . ,(string-match-p (rx (any ?/ ?:)) suffix))))))))
+    (let ((mapping (bazel--repo-mapping root))
+          ;; Filter out empty (main) repository.
+          (completion-regexp-list (cons (rx anychar) completion-regexp-list)))
+      (pcase action
+        ('nil
+         (try-completion string mapping predicate))
+        ('t
+         (pcase (all-completions string mapping predicate)
+           (`(,(and candidate (pred (string-equal string))))
+            ;; A single exact match; offer root package as well.
+            (list candidate (concat candidate "//")))
+           (candidates candidates)))
+        ('lambda
+          ;; The target ‘@foo’ is a shorthand for ‘@foo//:foo’.  We don’t
+          ;; check for the existence of the ‘foo’ target here.
+          (and (not (string-empty-p string))
+               (test-completion string mapping predicate)))
+        (`(boundaries . ,suffix)
+         `(boundaries 0 . ,(string-match-p (rx (any ?/ ?:)) suffix)))))))
 
-(defun bazel--target-package-completion-table (root repository package pattern)
+(defun bazel--target-package-completion-table (root repo package pattern)
   "Return a completion table for package patterns.
-ROOT is the main repository root, REPOSITORY is the external
-repository name or the empty string for the main repository, and
-PACKAGE is the current package.  If PATTERN is non-nil, complete
-target patterns and include wildcards.  This is a helper function
-for ‘bazel--target-completion-table’."
+ROOT is the main repository root, REPO is apparent name of the external
+repository or the empty string for the main repository, and PACKAGE is
+the current package.  If PATTERN is non-nil, complete target patterns
+and include wildcards.  This is a helper function for
+‘bazel--target-completion-table’."
   (declare (ftype (function (string string string t) t)))
   (cl-check-type root string)
-  (cl-check-type repository string)
+  (cl-check-type repo string)
   (cl-check-type package string)
-  (when-let* ((root (if (string-empty-p repository) root
-                     (bazel--external-repository repository root)))
-              (directory (file-name-as-directory
-                          (expand-file-name package root))))
+  (when-let* ((root (if (string-empty-p repo) root
+                      (bazel--external-repo-root repo root)))
+              (dir (file-name-as-directory (expand-file-name package root))))
     (lambda (string predicate action)
       (let* ((slash (string-match-p (rx ?/ (* (not (any ?/))) eos) string))
              (parent (substring-no-properties string 0 (or slash 0)))
              (prefix (if slash (concat parent "/") ""))
-             (parent-directory (file-name-as-directory
-                                (expand-file-name parent directory)))
-             (table (when (file-accessible-directory-p parent-directory)
+             (parent-dir (file-name-as-directory (expand-file-name parent dir)))
+             (table (when (file-accessible-directory-p parent-dir)
                       ;; Merge actual package names and the “...” wildcard.
                       (bazel--completion-table-with-prefix prefix
                         (completion-table-merge
-                         (bazel--target-package-completion-table-1
-                          parent-directory)
+                         (bazel--target-package-completion-table-1 parent-dir)
                          (and pattern '("..."))))))
              (predicate
               (if (string-empty-p package)
@@ -2836,7 +2874,7 @@ This is a helper function for
            (cons (rx bos (+ (any "A-Z" "a-z" "0-9" ?_ ?- ?.)) eos)
                  completion-regexp-list)))
       (bazel--make-conjunction predicate candidate
-        (bazel--target-completion-directory-p candidate))
+        (bazel--target-completion-dir-p candidate))
       (ignore-error file-error
         ;; ‘file-name-completion’ and ‘file-name-all-completions’ always
         ;; return directories as directory names.  Since a directory name
@@ -2862,22 +2900,22 @@ This is a helper function for
            `(boundaries 0 . ,(string-match-p (rx (any ?/ ?:)) suffix))))))))
 
 (defun bazel--target-completion-table-2
-    (root repository package pattern only-tests colon)
+    (root repo package pattern only-tests colon)
   "Return a completion table for Bazel targets or target patterns.
-ROOT is the main repository root, REPOSITORY is the external
-repository name or the empty string for the main repository, and
+ROOT is the main repository root, REPO is the apparent name of the
+external repository or the empty string for the main repository, and
 PACKAGE is the package name within the repository.  If PATTERN is
-non-nil, complete target patterns, include target wildcards like
-“:all”, and skip files.  If ONLY-TESTS is non-nil, restrict rule
-target completion to test targets.  If COLON is non-nil, prefix
-the wildcards with a colon.  This is a helper function for
+non-nil, complete target patterns, include target wildcards like “:all”,
+and skip files.  If ONLY-TESTS is non-nil, restrict rule target
+completion to test targets.  If COLON is non-nil, prefix the wildcards
+with a colon.  This is a helper function for
 ‘bazel--target-completion-table’."
   (declare (ftype (function (string string string t t t) t)))
   (cl-check-type root string)
-  (cl-check-type repository string)
+  (cl-check-type repo string)
   (cl-check-type package string)
-  (when-let* ((external-root (if (string-empty-p repository) root
-                               (bazel--external-repository repository root)))
+  (when-let* ((external-root (if (string-empty-p repo) root
+                               (bazel--external-repo-root repo root)))
               (build-file (bazel--locate-build-file
                            (expand-file-name package external-root))))
     (let ((completion-regexp-list
@@ -2897,8 +2935,7 @@ the wildcards with a colon.  This is a helper function for
            (unless pattern
              ;; Include source files only if we’re not completing a target
              ;; pattern.  Building a source file makes no sense.
-             (let ((default-directory (file-name-directory build-file)))
-               (bazel--complete-files prefix)))))
+             (bazel--complete-files (file-name-directory build-file) prefix))))
         completion-ignore-case)
        ;; We only want to add the wildcards if this is indeed a package.  Do
        ;; this here so that we don’t have to check twice.
@@ -2907,8 +2944,8 @@ the wildcards with a colon.  This is a helper function for
              '(":all" ":all-targets" ":*")
            '("all" "all-targets" "*")))))))
 
-(defun bazel--target-completion-directory-p (string)
-  "Return whether STRING is a valid repository or package name.
+(defun bazel--target-completion-dir-p (string)
+  "Return whether STRING is a valid package name.
 Assume that STRING comes from ‘file-name-completion’ or
 ‘file-name-all-completions’.  This is a helper function for
 ‘bazel--target-completion-table’."
@@ -2961,14 +2998,13 @@ name."
 
 (defun bazel--parse-label (label)
   "Parse Bazel label LABEL.
-If LABEL isn’t syntactically valid, return nil.  Otherwise,
-return a triple (REPOSITORY PACKAGE TARGET).  REPOSITORY is
-nil (for the current repository) or a string referring to some
-external repository.  PACKAGE is nil (for the current package) or
-a package name string.  TARGET is a string referring to the local
-name of LABEL.  See URL
-‘https://bazel.build/concepts/labels#labels-lexical-specification’
-for the lexical syntax of labels."
+If LABEL isn’t syntactically valid, return nil.  Otherwise, return a
+triple (REPO PACKAGE TARGET).  REPO is nil (for the current repository)
+or an apparent name referring to some external repository.  PACKAGE is
+nil (for the current package) or a package name string.  TARGET is a
+string referring to the local name of LABEL.  See URL
+‘https://bazel.build/concepts/labels#labels-lexical-specification’ for
+the lexical syntax of labels."
   (declare (ftype (function (string) list)))
   (cl-check-type label string)
   (let ((case-fold-search nil)
@@ -2976,18 +3012,18 @@ for the lexical syntax of labels."
     (pcase (substring-no-properties label)
       ((rx bos
            (or
-            ;; @repository//package:target
-            (seq "@" (let repository (+ (not (any ?: ?/))))
+            ;; @repo//package:target
+            (seq "@" (let repo (+ (not (any ?: ?/))))
                  "//" (let package (* (not (any ?:))))
                  ?: (let target (+ (not (any ?:)))))
-            ;; @repository//package
-            (seq "@" (let repository (+ (not (any ?: ?/))))
+            ;; @repo//package
+            (seq "@" (let repo (+ (not (any ?: ?/))))
                  "//" (let package (+ (not (any ?:)))))
-            ;; @repository
+            ;; @repo
             ;; This syntax isn’t documented in
             ;; https://bazel.build/concepts/labels, but follows from
-            ;; https://github.com/bazelbuild/buildtools/blob/v6.3.3/build/rewrite.go#L260-L261.
-            (seq ?@ (let repository (+ (not (any ?: ?/)))))
+            ;; https://github.com/bazel-contrib/buildtools/blob/v6.3.3/build/rewrite.go#L260-L261.
+            (seq ?@ (let repo (+ (not (any ?: ?/)))))
             ;; //package:target
             (seq "//" (let package (* (not (any ?:))))
                  ?: (let target (+ (not (any ?:)))))
@@ -2998,12 +3034,12 @@ for the lexical syntax of labels."
             ;; target
             (seq (let target (not (any ?: ?/ ?@)) (* (not (any ?:))))))
            eos)
-       (unless target (setq target (bazel--default-target repository package)))
-       (and (or (null repository)
+       (unless target (setq target (bazel--default-target repo package)))
+       (and (or (null repo)
                 ;; https://bazel.build/rules/lib/globals/workspace#parameters_3
                 (string-match-p
                  (rx bos (any "A-Z" "a-z") (* (any ?- ?. ?_ "A-Z" "a-z")) eos)
-                 repository))
+                 repo))
             (or (null package) (string-empty-p package)
                 ;; https://bazel.build/concepts/labels#package-names
                 (string-match-p (rx bos
@@ -3017,7 +3053,7 @@ for the lexical syntax of labels."
                                         "!%@^_` \"#$&'()*+,;<=>?[]{|}~/."))
                                 eos)
                             target)
-            (list repository package target))))))
+            (list repo package target))))))
 
 (defun bazel--default-target (repository package)
   "Return the default target name for REPOSITORY and PACKAGE.

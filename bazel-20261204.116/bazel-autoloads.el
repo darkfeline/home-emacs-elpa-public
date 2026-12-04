@@ -112,6 +112,66 @@ buffer, you can use the following keys:
 \\{bazel-central-registry-mode-map}" t)
 (function-put 'bazel-central-registry 'function-type '(function nil null))
 (function-put 'bazel-central-registry 'interactive-only 't)
+(autoload 'bazel-show-consuming-target "bazel"
+"Find the definition of the rule target consuming the current file.
+The current buffer must visit a file, and the file must be in a
+Bazel repository.  Use ‘xref-show-definitions-function’ to display
+the rule target definition.  Right now, perform a best-effort attempt
+for finding the consuming rule target by a textual search in the BUILD
+file." t)
+(function-put 'bazel-show-consuming-target 'function-type '(function nil null))
+(function-put 'bazel-show-consuming-target 'interactive-only 't)
+(autoload 'bazel-find-build-file "bazel"
+"Find the BUILD file for the current package." t)
+(function-put 'bazel-find-build-file 'function-type '(function nil null))
+(function-put 'bazel-find-build-file 'interactive-only 't)
+(autoload 'bazel-find-workspace-file "bazel"
+"Find the WORKSPACE file for the current Bazel repository." t)
+(function-put 'bazel-find-workspace-file 'function-type '(function nil null))
+(function-put 'bazel-find-workspace-file 'interactive-only 't)
+(autoload 'bazel-find-module-file "bazel"
+"Find the MODULE.bazel file for the current Bazel workspace." t)
+(function-put 'bazel-find-module-file 'function-type '(function nil null))
+(function-put 'bazel-find-module-file 'interactive-only 't)
+(autoload 'bazel-find-repo-file "bazel"
+"Find the REPO.bazel file for the current Bazel workspace." t)
+(function-put 'bazel-find-repo-file 'function-type '(function nil null))
+(function-put 'bazel-find-repo-file 'interactive-only 't)
+(autoload 'bazel-find-package-dir "bazel"
+"Find the current Bazel package directory in a Dired buffer." t)
+(function-put 'bazel-find-package-dir 'function-type '(function nil null))
+(function-put 'bazel-find-package-dir 'interactive-only 't)
+(autoload 'bazel-find-repo-root "bazel"
+"Find the current repository’s root directory in a Dired buffer." t)
+(function-put 'bazel-find-repo-root 'function-type '(function nil null))
+(function-put 'bazel-find-repo-root 'interactive-only 't)
+(autoload 'bazel-build "bazel"
+"Build a Bazel TARGET.
+
+(fn TARGET)" t)
+(function-put 'bazel-build 'function-type '(function (string) null))
+(autoload 'bazel-compile-current-file "bazel"
+"Compile the file that the current buffer visits with Bazel." t)
+(function-put 'bazel-compile-current-file 'function-type '(function nil null))
+(autoload 'bazel-run "bazel"
+"Build and run a Bazel TARGET.
+
+(fn TARGET)" t)
+(function-put 'bazel-run 'function-type '(function (string) null))
+(autoload 'bazel-test "bazel"
+"Build and run a Bazel test TARGET.
+
+(fn TARGET)" t)
+(function-put 'bazel-test 'function-type '(function (string) null))
+(autoload 'bazel-test-at-point "bazel"
+"Run the test case at point." t)
+(function-put 'bazel-test-at-point 'function-type '(function nil null))
+(function-put 'bazel-test-at-point 'interactive-only 't)
+(autoload 'bazel-coverage "bazel"
+"Run Bazel test TARGET with coverage instrumentation enabled.
+
+(fn TARGET)" t)
+(function-put 'bazel-coverage 'function-type '(function (string) null))
 (register-definition-prefixes "bazel" '("bazel"))
 
 ;;; End of scraped data

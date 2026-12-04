@@ -1,8 +1,8 @@
 ;; -*- no-byte-compile: t; lexical-binding: nil -*-
-(define-package "bazel" "20261008.23"
+(define-package "bazel" "20261204.116"
   "Bazel support for Emacs."
   '((emacs "30.1"))
   :url "https://github.com/bazel-contrib/bazel.el"
-  :commit "5986655b5785e3fff3770af0fada2173a96d4030"
-  :revdesc "5986655b5785"
+  :commit "6d3b06ee28c53c54991a876716f0ba38d9344ac3"
+  :revdesc "6d3b06ee28c5"
   :keywords '("build tools" "languages"))
