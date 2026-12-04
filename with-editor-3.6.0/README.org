@@ -26,18 +26,20 @@ Alternatively use the global ~shell-command-with-editor-mode~,
 which always sets ~$EDITOR~ for all Emacs commands which ultimately
 use ~shell-command~ to asynchronously run some shell command.
 
-The command ~with-editor-export-editor~ exports ~$EDITOR~ or
-another such environment variable in ~shell-mode~, ~eshell-mode~,
-~term-mode~ and ~vterm-mode~ buffers.  Use this Emacs command
-before executing a shell command which needs the editor set, or
-always arrange for the current Emacs instance to be used as editor
+The command ~with-editor-export-editor~ exports ~$EDITOR~ or another
+such environment variable in ~shell-mode~, ~eshell-mode~, ~term-mode~,
+~vterm-mode~, ~eat-mode~ and ~ghostel-mode~ buffers.  Use this Emacs
+command before executing a shell command which needs the editor set,
+or always arrange for the current Emacs instance to be used as editor
 by adding it to the appropriate mode hooks:
 
 #+begin_src emacs-lisp
-  (add-hook 'shell-mode-hook  'with-editor-export-editor)
-  (add-hook 'eshell-mode-hook 'with-editor-export-editor)
-  (add-hook 'term-exec-hook   'with-editor-export-editor)
-  (add-hook 'vterm-mode-hook  'with-editor-export-editor)
+  (add-hook 'shell-mode-hook        #'with-editor-export-editor)
+  (add-hook 'eshell-mode-hook       #'with-editor-export-editor)
+  (add-hook 'term-exec-hook         #'with-editor-export-editor)
+  (add-hook 'vterm-mode-hook        #'with-editor-export-editor)
+  (add-hook 'eat-exec-hook          #'with-editor-export-editor)
+  (add-hook 'ghostel-pre-spawn-hook #'with-editor-export-editor)
 #+end_src
 
 Some variants of this function exist, these two forms are
@@ -61,3 +63,4 @@ for a simple example.
 #+html: <a href="https://snapshots.melpa.org/#/with-editor"><img alt="MELPA Snapshots" src="https://snapshots.melpa.org/packages/with-editor-badge.svg"/></a>
 #+html: <a href="https://releases.melpa.org/#/with-editor"><img alt="MELPA Releases" src="https://releases.melpa.org/packages/with-editor-badge.svg"/></a>
 #+html: <a href="https://elpa.nongnu.org/nongnu/with-editor.html"><img alt="NonGNU ELPA" src="https://emacsair.me/assets/badges/nongnu-elpa.svg"/></a>
+#+html: <a href="https://emacsair.me/human"><img alt="human made" src="https://emacsair.me/assets/badges/human.svg"/></a>
