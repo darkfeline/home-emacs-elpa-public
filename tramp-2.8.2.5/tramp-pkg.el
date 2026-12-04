@@ -1,0 +1,2 @@
+;; Generated package description from tramp.el  -*- mode: lisp-data; no-byte-compile: t; lexical-binding:t -*-
+(define-package "tramp" "2.8.2.5" "Transparent Remote Access, Multiple Protocol" '((emacs "28.1")) :commit "1b4b05082a1d68faebfb56b47fd0fa1700b93175" :authors '(("Kai Großjohann" . "kai.grossjohann@gmx.net") ("Michael Albinus" . "michael.albinus@gmx.de")) :maintainer '("Michael Albinus" . "michael.albinus@gmx.de") :keywords '("comm" "processes") :url "https://www.gnu.org/software/tramp/")

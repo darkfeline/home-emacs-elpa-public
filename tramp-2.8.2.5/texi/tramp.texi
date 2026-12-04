@@ -2396,6 +2396,17 @@ specifies, which shell argument triggers a login shell.  Its default
 value is @t{"-l"}, but some shells, like @command{ksh}, prefer
 @t{"-"}.
 
+@item @t{"connection-timeout"}
+
+@vindex tramp-connection-timeout
+All methods of @file{tramp-androidsu.el}, @file{tramp-gvfs.el},
+@file{tramp-rclone.el}, @file{tramp-sh.el} and @file{tramp-sshfs.el}
+use the property @t{"connection-timeout"}.  This is the time (in
+seconds) the initial handshake must finish.  If this connection
+property isn't set, or there doesn't exist a predefined value for the
+method in @code{tramp-methods}, the global value of
+@code{tramp-connection-timeout} is used.
+
 @item @t{"session-timeout"}
 
 All @file{tramp-sh.el} based methods accept the property
@@ -2442,6 +2453,13 @@ on.  The default value of this property is
 @t{"<TMP>/tramp.method.user@@host#port"} (not specified in
 @code{tramp-methods}).  @ref{Temporary directory}.
 
+@item @t{"mount-prefix"}
+
+The remote prefix used for mounting an @acronym{FUSE}-based file
+system.  Per default, it is @t{"/"}.  However, for some
+@option{rclone} types this raises permission problems, so a value of
+@t{""} (mount the home directory) is better suited.
+
 @item @t{"mount-args"}@*
 @t{"copyto-args"}@*
 @t{"moveto-args"}@*
@@ -2487,6 +2505,20 @@ shown below for @value{tramp} to use when connecting.
 @lisp
 (add-to-list 'tramp-remote-path "/usr/local/perl/bin")
 @end lisp
+
+A path can contain the characters @file{~} or @file{$}, which are used
+for tilde expansion or environment variable substitution on the remote
+host.  The following two settings are equivalent:
+
+@lisp
+@group
+(add-to-list 'tramp-remote-path "~/.local/bin")
+(add-to-list 'tramp-remote-path "$HOME/.local/bin")
+@end group
+@end lisp
+
+If there are other shell special characters in the path name, there is
+no expansion, and all special characters are used literally.
 
 @vindex tramp-own-remote-path
 Another way to find the remote path is to use the path assigned to the
@@ -3172,6 +3204,20 @@ Example:
 @end group
 @end lisp
 
+The remote prefix used for mounting, per default @t{"/"}, can be
+overwritten by the connection property @t{"mount-prefix"},
+@pxref{Predefined connection information}.  This is needed for some
+sftp-type connections of @option{rclone}, for example:
+
+@lisp
+@group
+(add-to-list 'tramp-connection-properties
+             `(,(regexp-quote "@trampfn{rclone,ftphost,}")
+               "mount-prefix" ""))
+@end group
+@end lisp
+@c https://rclone.org/sftp/
+
 @vindex tramp-fuse-unmount-on-cleanup
 The user option @code{tramp-fuse-unmount-on-cleanup}, when set to
 non-@code{nil}, controls, whether a mount point is unmounted on
@@ -3189,6 +3235,10 @@ Sometimes, the saved configuration expires.  In this case, you must
 renew it with the command @samp{rclone config reconnect
 @var{remote}:}, with @var{remote} being the name of your configured
 system storage.
+
+Sometimes, it is needed to change the remote prefix to @t{""} (the
+remote home directory, see above), because the remote root directory
+does not have proper permissions.
 
 The default arguments of the @command{rclone} operations
 @command{mount}, @command{copyto}, @command{moveto} and
@@ -3729,7 +3779,41 @@ components.
 
 A method name must be defined in the association list
 @code{tramp-methods}.
+
+User and host names can contain the percent sign @file{%}.  On
+MS-Windows, this can be used only once per user or host name for
+security reasons.
 @end defvar
+
+@vindex tramp-allow-double-percent
+Some packages use the percent sign as field separator in user or host
+names.  If it is ensured that a pattern like @samp{%NAME%} is used
+internally only, and won't be part of the final user or host name
+during connection to the remote host, the variable
+@code{tramp-allow-double-percent} can be set temporarily to a
+non-@code{nil} value, for example by let-binding the variable, or
+setting as connection-local variable
+@ifinfo
+(@pxref{Connection Variables, , , emacs})
+@end ifinfo
+for a dedicated method name.  On systems other than MS-Windows, this
+variable is already non-@code{nil} by default.
+
+For example, the package @file{tramp-archive.el} does
+
+@lisp
+@group
+(connection-local-set-profile-variables
+ 'tramp-archive-connection-local-default-profile
+ '((tramp-allow-double-percent . t)))
+@end group
+
+@group
+(connection-local-set-profiles
+ `(:application tramp :protocol ,tramp-archive-method)
+ 'tramp-archive-connection-local-default-profile)
+@end group
+@end lisp
 
 
 @ifset unified
@@ -4200,6 +4284,10 @@ upon first connection.  Alternatively, use an absolute path or extend
 @end group
 @end lisp
 
+@vindex QUOTING_STYLE@r{, environment variable}
+@value{tramp} sets the environment variable @env{QUOTING_STYLE} to
+@samp{literal} for proper function of the GNU coreutils commands.
+
 @vindex tramp-remote-process-environment
 Customize user option @code{tramp-remote-process-environment} to
 suit the remote program's environment for the remote host.
@@ -4268,6 +4356,20 @@ Let-binding in this way works regardless of whether the process to be
 called is local or remote, since @value{tramp} would add just the
 @env{HGPLAIN} setting and local processes would take whole value of
 @code{process-environment} along with the new value of @env{HGPLAIN}.
+
+@findex with-environment-variables
+A convenient way to bind @code{process-environment} is the macro
+@code{with-environment-variables}.  The following code is equivalent:
+
+@lisp
+@group
+(with-environment-variables (("HGPLAIN" "1"))
+  (process-file @dots{}))
+@end group
+@end lisp
+
+Note that using a buffer-local @code{process-environment} will not
+work as expected for @value{tramp}.
 
 @vindex tramp-propagate-emacsclient-tramp
 @vindex EMACSCLIENT_TRAMP@r{, environment variable}
@@ -6480,9 +6582,20 @@ You can change this directory by setting the user option
 @item
 I get an error @samp{Method `gdrive' not supported by GVFS}.
 
-@samp{google-drive} has been disabled in @acronym{GNOME} 50.  It is
-not clear yet whether and when it will be reenabled.
+@samp{google-drive} GVFS backend has been disabled in @acronym{GNOME}
+50.  It is not clear yet whether and when it will be reenabled.
 @c @uref{https://discourse.gnome.org/t/google-drive-in-gnome-50/34417}
+
+
+@item
+I get an error @samp{Method `afp' not supported by GVFS}.
+@item
+I get an error @samp{Method `archive' not supported by GVFS}.
+
+@samp{afp} and @samp{archive} GVFS backends have been disabled in
+@acronym{GNOME} 51.  Likely, both methods will be removed in a future
+@value{tramp} version.
+@c @uref{https://ondrej.holych.net/whats-new-in-gvfs-for-gnome-51}
 
 @item
 How to ignore errors when changing file attributes?
@@ -7206,6 +7319,8 @@ performance of @value{tramp} actions.
 
 If @code{tramp-verbose} is greater than or equal to 11, @value{tramp}
 function call traces are written to the buffer @file{*trace tramp/foo*}.
+When @code{tramp-debug-to-file} is non-@code{nil}, the trace buffer is
+written to file as well.
 
 When @code{tramp-debug-command-messages} is non-@code{nil}, the debug
 buffer contains all messages with verbosity level 6 (sent and received
