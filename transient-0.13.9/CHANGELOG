@@ -1,4 +1,9 @@
 # -*- mode: org -*-
+* v0.13.9   2026-11-01
+
+- In menus that fully refresh after every command, it was not possible
+  to chain multiple prefix argument commands.  03c8ccc
+
 * v0.13.8   2026-09-01
 
 - Thoughts and whitespace.
@@ -30,7 +35,7 @@
 
 - Thoughts and whitespace.
 
-* v0.13.3    2026-05-07
+* v0.13.3   2026-05-07
 
 - Stopped needlessly using ~this-single-command-raw-keys~.  #442
 
@@ -39,15 +44,15 @@
 
 - Started using new functions added in Emacs 31.
 
-* v0.13.2    2026-05-01
+* v0.13.2   2026-05-01
 
 - Fixed an incompatibility with development version of Compat.
 
-* v0.13.1    2026-05-01
+* v0.13.1   2026-05-01
 
 - Improved making a kludge subject only to affected Emacsen.
 
-* v0.13.0    2026-04-22
+* v0.13.0   2026-04-22
 
 This release adds features useful for visually impaired users.
 The relevant options and recommended settings are documented in
@@ -130,7 +135,7 @@ not (primarily) concern accessibility.
 - Restored compatibility with the ~emoji.el~ that ships with Emacs
   29.4.  #417
 
-* v0.12.0    2026-01-01
+* v0.12.0   2026-01-01
 
 - Fixed a regression when using the ~transient-value-preset~ class,
   introduced in v0.10.0.  f960acdf
@@ -144,7 +149,7 @@ not (primarily) concern accessibility.
 
 - Various build improvements.
 
-* v0.11.0    2025-11-18
+* v0.11.0   2025-11-18
 
 - At least Emacs 28.1 is required now.  Emacs 30.1 was released
   earlier this year, so we still support Emacs "oldoldstable".
@@ -157,12 +162,12 @@ not (primarily) concern accessibility.
   ~isearch-mode-map~, then the Transient state was not resumed.
   82baa889
 
-* v0.10.1    2025-10-06
+* v0.10.1   2025-10-06
 
 - ~transient--get-savable-value~ now also functions properly when
   used while exiting the menu.  #410
 
-* v0.10.0    2025-09-01
+* v0.10.0   2025-09-01
 
 - Added more context-specific functions for getting the prefix's
   value and improved the documentation explaining when to use which
@@ -1309,7 +1314,7 @@ Also contains various documentation updates and code clean-ups.
   as argument in addition to a single mode as before.  1c6afb8
 
 - The new ~incompatible~ slot of prefix objects makes it possible to
-  specify which arguments should be autoatically disabled when the
+  specify which arguments should be automatically disabled when the
   user enables certain other arguments.  544b3bb
 
 - ~transient--history-push~ is now defined as generic function.  47b7975
