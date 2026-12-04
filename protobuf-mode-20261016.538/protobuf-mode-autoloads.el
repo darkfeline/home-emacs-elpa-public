@@ -12,16 +12,14 @@
 ;;; Generated autoloads from protobuf-mode.el
 
  (add-to-list 'auto-mode-alist '("\\.proto\\'" . protobuf-mode))
-(autoload 'protobuf-mode "protobuf-mode" "\
-Major mode for editing Protocol Buffers description language.
+(autoload 'protobuf-mode "protobuf-mode"
+"Major mode for editing Protocol Buffers description language.
 
 The hook `c-mode-common-hook' is run with no argument at mode
 initialization, then `protobuf-mode-hook'.
 
 Key bindings:
-\\{protobuf-mode-map}
-
-(fn)" t)
+\\{protobuf-mode-map}" t)
 (register-definition-prefixes "protobuf-mode" '("protobuf-"))
 
 ;;; End of scraped data

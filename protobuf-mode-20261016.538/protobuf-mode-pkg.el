@@ -1,10 +1,10 @@
 ;; -*- no-byte-compile: t; lexical-binding: nil -*-
-(define-package "protobuf-mode" "20240823.1417"
+(define-package "protobuf-mode" "20261016.538"
   "Major mode for editing protocol buffers."
   ()
   :url "https://github.com/protocolbuffers/protobuf"
-  :commit "138451296bf4101f992faa215a1899f3b9ec29e7"
-  :revdesc "138451296bf4"
+  :commit "a19cce4fe0e6db8726c025fc3dae1967ea265fd0"
+  :revdesc "a19cce4fe0e6"
   :keywords '("google" "protobuf" "languages")
   :authors '(("Alexandre Vassalotti" . "alexandre@peadrop.com"))
   :maintainers '(("Alexandre Vassalotti" . "alexandre@peadrop.com")))
