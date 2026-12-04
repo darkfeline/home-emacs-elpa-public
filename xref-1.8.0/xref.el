@@ -1,7 +1,7 @@
 ;;; xref.el --- Cross-referencing commands              -*-lexical-binding:t-*-
 
-;; Copyright (C) 2014-2024 Free Software Foundation, Inc.
-;; Version: 1.7.0
+;; Copyright (C) 2014-2026 Free Software Foundation, Inc.
+;; Version: 1.8.0
 ;; Package-Requires: ((emacs "26.1"))
 
 ;; This is a GNU ELPA :core package.  Avoid functionality that is not
@@ -24,55 +24,69 @@
 
 ;;; Commentary:
 
-;; This file provides a somewhat generic infrastructure for cross
-;; referencing commands, in particular "find-definition".
+;; This file provides a generic infrastructure for cross referencing
+;; commands, such as "find definition".
 ;;
-;; Some part of the functionality must be implemented in a language
-;; dependent way and that's done by defining an xref backend.
+;; The unique functionality is configured by defining an xref backend.
+;; That consists of a constructor function, and implementations for the
+;; generic functions (using `cl-defmethod').
 ;;
-;; That consists of a constructor function, which should return a
-;; backend value, and a set of implementations for the generic
-;; functions:
+;; The constructor should return a value that `cl-defmethod' can
+;; dispatch on.  Most often it is a plain symbol, such as `elisp'.
+;; A major or minor mode would use `add-hook' to set itself up and add
+;; the backend constructor to `xref-backend-functions'.
+;;
+;; Some important backend methods to define are:
 ;;
 ;; `xref-backend-identifier-at-point',
 ;; `xref-backend-identifier-completion-table',
 ;; `xref-backend-definitions', `xref-backend-references',
-;; `xref-backend-apropos', which see.
+;; `xref-backend-apropos'.
 ;;
-;; A major mode would normally use `add-hook' to add the backend
-;; constructor to `xref-backend-functions'.
+;; And more optional ones:
 ;;
-;; The last three methods operate with "xref" and "location" values.
+;; `xref-backend-identifier-completion-ignore-case',
+;; `xref-backend-identifier-completion-predicate',
+;; `xref-backend-xref-kinds' and `xref-backend-xrefs-by-kind'.
+;;
+;; The methods which return a list of results (such as "definitions")
+;; operate with "xref" and "location" values.  Locations are values that
+;; also can be dispatched on by `cl-defmethod', usually cl-structs.
 ;;
 ;; One would usually call `xref-make' and `xref-make-file-location',
 ;; `xref-make-buffer-location' or `xref-make-bogus-location' to create
-;; them.  More generally, a location must be an instance of a type for
-;; which methods `xref-location-group' and `xref-location-marker' are
-;; implemented.
+;; them.  The latter functions correspond to built-in location types.
 ;;
-;; There's a special kind of xrefs we call "match xrefs", which
-;; correspond to search results.  For these values,
-;; `xref-match-length' must be defined, and `xref-location-marker'
-;; must return the beginning of the match.
+;; More generally, a location must also be values that `cl-defmethod'
+;; can dispatch on, usually cl-structs.  Each of them implements
+;; `xref-location-group' and `xref-location-marker'.
+;; `xref-location-line' is optional.
 ;;
-;; Each identifier must be represented as a string.  Implementers can
-;; use string properties to store additional information about the
-;; identifier, but they should keep in mind that values returned from
-;; `xref-backend-identifier-completion-table' should still be
-;; distinct, because the user can't see the properties when making the
-;; choice.
+;; There is a special category of xrefs we call "match xrefs", which
+;; correspond to search results that have spans.  For these values,
+;; `xref-match-length' must be defined, and `xref-location-marker' must
+;; return the beginning of the match.
+;;
+;; Each identifier must be represented as a string.  Definitions can use
+;; string properties to store additional information about the
+;; identifier, but strings in `xref-backend-identifier-completion-table'
+;; should still be distinct, because the user can't see the text
+;; properties when making the choice.
 ;;
 ;; Older versions of Xref used EIEIO for implementation of the
 ;; built-in types, and included a class called `xref-location' which
 ;; was supposed to be inherited from.  Neither is true anymore.
 ;;
-;; See the etags and elisp-mode implementations for full examples.
+;; See the implementations in `elisp-mode', `eglot' and `etags' for more
+;; complete examples.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'ring)
 (require 'project)
+(require 'text-property-search nil t) ; Emacs≥27
+(require 'map)
 
 (eval-and-compile
   (when (version< emacs-version "28.0.60")
@@ -150,30 +164,35 @@ Line numbers start from 1 and columns from 0."
 (cl-defmethod xref-location-marker ((l xref-file-location))
   (pcase-let (((cl-struct xref-file-location file line column) l))
     (with-current-buffer
-        (or (get-file-buffer file)
-            (let ((find-file-suppress-same-file-warnings t))
-              (find-file-noselect file)))
+        (let ((find-file-suppress-same-file-warnings t))
+          (find-file-noselect file))
       (save-restriction
         (widen)
         (save-excursion
           (goto-char (point-min))
           (ignore-errors
-            ;; xref location may be out of date; it may be past the
-            ;; end of the current file, or the file may have been
-            ;; deleted. Return a reasonable location; the user will
-            ;; figure it out.
+            ;; The location shouldn't be be out of date, but we make
+            ;; provision for that anyway; in case it's past the end of
+            ;; the file, or it had been deleted. Then return an
+            ;; approximation, the user will figure it out.
             (beginning-of-line line)
             (forward-char column))
           (point-marker))))))
 
 (cl-defstruct (xref-buffer-location
                (:constructor xref-make-buffer-location (buffer position)))
+  "A buffer location is a pair of BUFFER and POSITION inside it."
   buffer position)
 
 (cl-defmethod xref-location-marker ((l xref-buffer-location))
   (pcase-let (((cl-struct xref-buffer-location buffer position) l))
     (let ((m (make-marker)))
       (move-marker m position buffer))))
+
+(cl-defmethod xref-location-line ((l xref-buffer-location))
+  (pcase-let (((cl-struct xref-buffer-location buffer position) l))
+    (with-current-buffer buffer
+      (line-number-at-pos position))))
 
 (cl-defmethod xref-location-group ((l xref-buffer-location))
   (pcase-let (((cl-struct xref-buffer-location buffer) l))
@@ -205,17 +224,22 @@ is not known."
 (xref--defstruct (xref-item
                   (:constructor xref-make (summary location))
                   (:noinline t))
-  "An xref item describes a reference to a location somewhere."
-  (summary nil :documentation "String which describes the location.
+  "An xref item describes a reference to an identifier somewhere.
+The reference uses SUMMARY and LOCATION.
+SUMMARY is a string that describes the referenced identifier.
+LOCATION is its location where the referenced identifier can be found.
+There are several types of LOCATION; one widely used one is a file name
+and a line number in that file."
+  (summary nil :documentation "String which describes the identifier.
 
 When `xref-location-line' returns non-nil (a number), the summary
 is implied to be the contents of a file or buffer line containing
-the location.  When multiple locations in a row report the same
+the identifier.  When multiple identifiers in a row report the same
 line, in the same group (corresponding to the case of multiple
-locations on one line), the summaries are concatenated in the
+identifiers on thesame line), the summaries are concatenated in the
 Xref output buffer.  Consequently, any code that creates xref
 values should take care to slice the summary values when several
-locations point to the same line.
+identifiers reside on the same line.
 
 This behavior is new in Emacs 28.")
   location)
@@ -250,7 +274,7 @@ generic functions.")
 (defun xref-find-backend ()
   (run-hook-with-args-until-success 'xref-backend-functions))
 
-(cl-defgeneric xref-backend-definitions (backend identifier)
+(cl-defgeneric xref-backend-definitions (_backend _identifier)
   "Find definitions of IDENTIFIER.
 
 The result must be a list of xref objects.  If IDENTIFIER
@@ -263,16 +287,15 @@ IDENTIFIER can be any string returned by
 `xref-backend-identifier-at-point', or from the table returned by
 `xref-backend-identifier-completion-table'.
 
-To create an xref object, call `xref-make'.")
+To create an xref object, call `xref-make'."
+  (xref--no-backend-available))
 
 (cl-defgeneric xref-backend-references (_backend identifier)
   "Find references of IDENTIFIER.
 The result must be a list of xref objects.  If no references can
 be found, return nil.
 
-The default implementation uses `semantic-symref-tool-alist' to
-find a search tool; by default, this uses \"find | grep\" in the
-current project's main and external roots."
+The default implementation uses `xref-references-in-directory'."
   (mapcan
    (lambda (dir)
      (message "Searching %s..." dir)
@@ -286,12 +309,13 @@ current project's main and external roots."
        (xref--project-root pr)
        (project-external-roots pr))))))
 
-(cl-defgeneric xref-backend-apropos (backend pattern)
+(cl-defgeneric xref-backend-apropos (_backend _pattern)
   "Find all symbols that match PATTERN string.
 The second argument has the same meaning as in `apropos'.
 
 If BACKEND is implemented in Lisp, it can use
-`xref-apropos-regexp' to convert the pattern to regexp.")
+`xref-apropos-regexp' to convert the pattern to regexp."
+  (xref--no-backend-available))
 
 (cl-defgeneric xref-backend-identifier-at-point (_backend)
   "Return the relevant identifier at point.
@@ -307,12 +331,58 @@ recognize and then delegate the work to an external process."
   (let ((thing (thing-at-point 'symbol)))
     (and thing (substring-no-properties thing))))
 
-(cl-defgeneric xref-backend-identifier-completion-table (backend)
-  "Return the completion table for identifiers.")
+(cl-defgeneric xref-backend-identifier-completion-table (_backend)
+  "Return the completion table for identifiers.
+
+The returned value will be used as the COLLECTION argument for
+`completing-read' when an identifier is read with completion."
+  nil)
+
+(cl-defgeneric xref-backend-identifier-completion-predicate (_backend
+                                                             &optional _kind)
+  "Return the predicate for filtering candidates in identifier completion.
+
+The returned value should be a function that will be used as the PREDICATE
+argument for `completing-read' when an identifier is read with completion.
+
+The argument KIND will be provided to the method when the caller intends to
+use the completion's result in a search for that KIND of definitions.  In
+such case this predicate can filter the candidate identifiers as appropriate
+for KIND."
+  nil)
 
 (cl-defgeneric xref-backend-identifier-completion-ignore-case (_backend)
   "Return t if case is not significant in identifier completion."
   completion-ignore-case)
+
+(cl-defgeneric xref-backend-xref-kinds (backend)
+  "Return list of descriptors for xref kinds supported by BACKEND.
+
+Each descriptor is a plist with properties `:kind', `:name' and `:key'
+where the kind is a symbol value the backend will be able to recognize
+as specifying one of the xref types that the backend supports, the name
+is a string suitable for prompts (e.g., in `xref-read-identifier') and
+errors shown to the user, and the key is a unique character to be used
+to select one of the kinds when prompted to select a kind.
+Optionally, it can also include `:prompt-format' which decides how the
+prompt will look, defaulting to \"Find %s\".  The %s specifier gets
+replaced with the kind's name.
+
+Having a kind in this list means that the backend can try to find such
+xrefs in the current and related buffers, with no guarantee of success.
+These locations might or might not be included in the results of
+`xref-backend-definitions' or `xref-backend-references'."
+  (if backend
+      (user-error "Xref kinds not supported by the backend")
+    (xref--no-backend-available)))
+
+(cl-defgeneric xref-backend-xrefs-by-kind (_backend _identifier _kind)
+  "Return xrefs of KIND for IDENTIFIER.
+
+KIND must be one of the values of `:kind' from `xref-backend-xref-kinds'
+The return value must be a list of xref values, like in
+`xref-backend-definitions'."
+  nil)
 
 
 ;;; misc utilities
@@ -329,6 +399,10 @@ KEY extracts the key from an element."
     ;; Put them back in order.
     (cl-loop for key being hash-keys of table using (hash-values value)
              collect (cons key (nreverse value)))))
+
+(defun xref--no-backend-available ()
+  (user-error
+   "No Xref backend.  Try `M-x eglot', `M-x visit-tags-table', or `M-x etags-regen-mode'."))
 
 (defun xref--insert-propertized (props &rest strings)
   "Insert STRINGS with text properties PROPS."
@@ -364,7 +438,8 @@ otherwise unused.")
 
 (defcustom xref-prompt-for-identifier '(not xref-find-definitions
                                             xref-find-definitions-other-window
-                                            xref-find-definitions-other-frame)
+                                            xref-find-definitions-other-frame
+                                            xref-find-by-kind)
   "If non-nil, prompt for the identifier to find.
 
 When t, always prompt for the identifier name.
@@ -487,7 +562,7 @@ Override existing value with NEW-VALUE if NEW-VALUE is set."
           (set-window-parameter w 'xref--history (xref--make-xref-history))))))
 
 (defun xref--get-history ()
-  "Return xref history using xref-history-storage."
+  "Return xref history using `xref-history-storage'."
   (funcall xref-history-storage))
 
 (defun xref--push-backward (m)
@@ -514,6 +589,9 @@ Erase the stack slots following this one."
 ;;;###autoload
 (define-obsolete-function-alias 'xref-pop-marker-stack #'xref-go-back "29.1")
 
+(defun xref--switch-to-buffer (buf)
+  (pop-to-buffer buf '((display-buffer-same-window) (category . xref-jump))))
+
 ;;;###autoload
 (defun xref-go-back ()
   "Go back to the previous position in xref history.
@@ -524,8 +602,8 @@ To undo, use \\[xref-go-forward]."
         (user-error "At start of xref history")
       (let ((marker (pop (car history))))
         (xref--push-forward (point-marker))
-        (switch-to-buffer (or (marker-buffer marker)
-                              (user-error "The marked buffer has been deleted")))
+        (xref--switch-to-buffer (or (marker-buffer marker)
+                                    (user-error "The marked buffer has been deleted")))
         (goto-char (marker-position marker))
         (set-marker marker nil nil)
         (run-hooks 'xref-after-return-hook)))))
@@ -539,8 +617,8 @@ To undo, use \\[xref-go-forward]."
         (user-error "At end of xref history")
       (let ((marker (pop (cdr history))))
         (xref--push-backward (point-marker))
-        (switch-to-buffer (or (marker-buffer marker)
-                              (user-error "The marked buffer has been deleted")))
+        (xref--switch-to-buffer (or (marker-buffer marker)
+                                    (user-error "The marked buffer has been deleted")))
         (goto-char (marker-position marker))
         (set-marker marker nil nil)
         (run-hooks 'xref-after-return-hook)))))
@@ -613,7 +691,7 @@ If SELECT is non-nil, select the target window."
                    (xref-location-marker (xref-item-location item))))
          (buf (marker-buffer marker)))
     (cl-ecase action
-      ((nil)  (switch-to-buffer buf))
+      ((nil)  (xref--switch-to-buffer buf))
       (window (pop-to-buffer buf t))
       (frame  (let ((pop-up-frames t)) (pop-to-buffer buf t))))
     (xref--goto-char marker))
@@ -621,7 +699,7 @@ If SELECT is non-nil, select the target window."
     (run-hooks 'xref-after-jump-hook)))
 
 
-;;; XREF buffer (part of the UI)
+;;; Xref buffer (part of the UI)
 
 ;; The xref buffer is used to display a set of xrefs.
 (defconst xref-buffer-name "*xref*"
@@ -671,6 +749,9 @@ If SELECT is non-nil, select the target window."
 (defvar-local xref--fetcher nil
   "The original function to call to fetch the list of xrefs.")
 
+(defvar-local xref-edit--prepare-buffer-done nil
+  "Whether the `xref-edit--prepare-buffer' function has been called.")
+
 (defun xref--show-pos-in-buf (pos buf)
   "Goto and display position POS of buffer BUF in a window.
 Honor `xref--original-window-intent', run `xref-after-jump-hook'
@@ -689,7 +770,10 @@ and finally return the window."
                   (or (not (window-dedicated-p xref--original-window))
                       (eq (window-buffer xref--original-window) buf)))
                  `((xref--display-buffer-in-window)
-                   (window . ,xref--original-window))))))
+                   (category . xref-jump)
+                   (window . ,xref--original-window)))
+                (t
+                 '(nil (category . xref-jump))))))
     (with-selected-window (display-buffer buf action)
       (xref--goto-char pos)
       (run-hooks 'xref-after-jump-hook)
@@ -993,14 +1077,14 @@ point."
     ;; suggested by Johan Claesson "to further reduce finger movement":
     (define-key map (kbd ".") #'xref-next-line)
     (define-key map (kbd ",") #'xref-prev-line)
-    (define-key map (kbd "g") #'xref-revert-buffer)
     (define-key map (kbd "M-,") #'xref-quit-and-pop-marker-stack)
+    (define-key map (kbd "e") #'xref-change-to-xref-edit-mode)
     map))
 
 (declare-function outline-search-text-property "outline"
                   (property &optional value bound move backward looking-at))
 
-(define-derived-mode xref--xref-buffer-mode special-mode "XREF"
+(define-derived-mode xref--xref-buffer-mode special-mode "Xref"
   "Mode for displaying cross-references."
   (setq buffer-read-only t)
   (setq next-error-function #'xref--next-error-function)
@@ -1011,13 +1095,16 @@ point."
         #'xref--imenu-extract-index-name)
   (setq-local add-log-current-defun-function
               #'xref--add-log-current-defun)
+  (setq-local revert-buffer-function #'xref--revert-buffer)
   (setq-local outline-minor-mode-cycle t)
   (setq-local outline-minor-mode-use-buttons 'insert)
   (setq-local outline-search-function
               (lambda (&optional bound move backward looking-at)
                 (outline-search-text-property
                  'xref-group nil bound move backward looking-at)))
-  (setq-local outline-level (lambda () 1)))
+  (setq-local outline-level (lambda () 1))
+  (add-hook 'revert-buffer-restore-functions
+            #'xref-revert-buffer-restore-point nil t))
 
 (defvar xref--transient-buffer-mode-map
   (let ((map (make-sparse-keymap)))
@@ -1027,7 +1114,7 @@ point."
 
 (define-derived-mode xref--transient-buffer-mode
   xref--xref-buffer-mode
-  "XREF Transient.")
+  "Xref Transient")
 
 (defun xref--imenu-prev-index-position ()
   "Move point to previous line in `xref' buffer.
@@ -1049,7 +1136,7 @@ beginning of the line."
   "Return the string used to group a set of locations.
 This function is used as a value for `add-log-current-defun-function'."
   (xref--group-name-for-display
-   (if-let (item (xref--item-at-point))
+   (if-let* ((item (xref--item-at-point)))
        (xref-location-group (xref-match-item-location item))
      (xref--imenu-extract-index-name))
    (xref--project-root (project-current))))
@@ -1073,7 +1160,7 @@ This function is used as a value for `add-log-current-defun-function'."
            (let ((xref-current-item xref))
              (xref--show-location (xref-item-location xref) t)))
           (t
-           (error "No %s xref" (if backward "previous" "next"))))))
+           (user-error "No %s xref" (if backward "previous" "next"))))))
 
 (defvar xref--button-map
   (let ((map (make-sparse-keymap)))
@@ -1138,6 +1225,7 @@ XREF-ALIST is of the form ((GROUP . (XREF ...)) ...), where
 GROUP is a string for decoration purposes and XREF is an
 `xref-item' object."
   (require 'compile) ; For the compilation faces.
+  (setq xref-num-matches-found 0)
   (cl-loop for (group . xrefs) in xref-alist
            for max-line = (cl-loop for xref in xrefs
                                    maximize (xref-location-line
@@ -1157,6 +1245,7 @@ GROUP is a string for decoration purposes and XREF is an
            (xref--insert-propertized '(face xref-file-header xref-group t)
                                      group "\n")
            (dolist (xref xrefs)
+             (cl-incf xref-num-matches-found)
              (pcase-let (((cl-struct xref-item summary location) xref))
                (let* ((line (xref-location-line location))
                       (prefix
@@ -1243,10 +1332,11 @@ Return an alist of the form ((GROUP . (XREF ...)) ...)."
          (dd default-directory)
          buf)
     (with-current-buffer (get-buffer-create xref-buffer-name)
-      (xref--ensure-default-directory dd (current-buffer))
+      (if (fboundp 'set-buffer-local-toplevel-value)
+          (set-buffer-local-toplevel-value 'default-directory dd)
+        (xref--ensure-default-directory dd (current-buffer)))
       (xref--xref-buffer-mode)
       (xref--show-common-initialize xref-alist fetcher alist)
-      (setq xref-num-matches-found (length xrefs))
       (setq mode-line-process (list xref-mode-line-matches))
       (pop-to-buffer (current-buffer))
       (setq buf (current-buffer)))
@@ -1273,12 +1363,12 @@ Return an alist of the form ((GROUP . (XREF ...)) ...)."
           xref--original-window-intent (assoc-default 'display-action alist))
     (setq xref--fetcher fetcher)))
 
-(defun xref-revert-buffer ()
+(defun xref--revert-buffer (&rest _)    ; Ignore `revert-buffer' args.
   "Refresh the search results in the current buffer."
-  (interactive)
   (let ((inhibit-read-only t)
         (buffer-undo-list t))
     (save-excursion
+      (setq xref-edit--prepare-buffer-done nil)
       (condition-case err
           (let ((alist (xref--analyze (funcall xref--fetcher)))
                 (inhibit-modification-hooks t))
@@ -1290,6 +1380,28 @@ Return an alist of the form ((GROUP . (XREF ...)) ...)."
           (propertize
            (error-message-string err)
            'face 'error)))))))
+
+;;; FIXME: Make this alias obsolete in future release.
+(defalias 'xref-revert-buffer #'revert-buffer)
+
+(defun xref-revert-buffer-restore-point ()
+  "Restore point on a previous item or group after reverting."
+  (let* ((item
+          (when (xref--item-at-point)
+            (buffer-substring-no-properties (pos-bol) (pos-eol))))
+         (group
+          (save-excursion
+            (when (or (get-text-property (point) 'xref-group)
+                      (and item (xref--search-property 'xref-group t)
+                           (get-text-property (point) 'xref-group)))
+              (buffer-substring-no-properties (pos-bol) (pos-eol))))))
+    (when (or item group)
+      (lambda ()
+        (goto-char (point-min))
+        (when (and group (search-forward (concat "\n" group "\n") nil t))
+          (goto-char (pos-bol 0)))
+        (when (and item (search-forward (concat "\n" item "\n") nil t))
+          (goto-char (pos-bol 0)))))))
 
 (defun xref--auto-jump-first (buf value)
   (when value
@@ -1349,7 +1461,9 @@ local keymap that binds `RET' to `xref-quit-and-goto-xref'."
       (setq xref-alist (xref--analyze xrefs))
 
       (with-current-buffer (get-buffer-create xref-buffer-name)
-        (xref--ensure-default-directory dd (current-buffer))
+        (if (fboundp 'set-buffer-local-toplevel-value)
+            (set-buffer-local-toplevel-value 'default-directory dd)
+          (xref--ensure-default-directory dd (current-buffer)))
         (xref--transient-buffer-mode)
         (xref--show-common-initialize xref-alist fetcher alist)
         (pop-to-buffer (current-buffer)
@@ -1433,6 +1547,115 @@ between them by typing in the minibuffer with completion."
   'xref--show-defs-minibuffer #'xref-show-definitions-completing-read "28.1")
 
 
+(defun xref-edit--prepare-buffer ()
+  "Mark relevant regions read-only, and add the `occur-prefix' text property."
+  (unless xref-edit--prepare-buffer-done
+    (setq xref-edit--prepare-buffer-done t)
+    (save-excursion
+      (let ((inhibit-read-only t)
+            match line-number-end)
+        (goto-char (point-min))
+        (while (setq match (text-property-search-forward 'xref-group))
+          (add-text-properties (prop-match-beginning match) (prop-match-end match)
+                               '( read-only t
+                                  front-sticky t)))
+        (goto-char (point-min))
+        (while (text-property-search-forward 'xref-item)
+          (when (setq line-number-end (save-excursion
+                                        (forward-line 0)
+                                        (and (looking-at " *[0-9]+:")
+                                             (match-end 0))))
+            (add-text-properties (pos-bol) line-number-end
+                                 '( read-only t
+                                    occur-prefix t
+                                    ;; Allow insertion of text right
+                                    ;; after prefix, but not before.
+                                    front-sticky t
+                                    rear-nonsticky t))))))))
+
+(defvar xref-edit-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-c C-c") #'xref-edit-save-changes)
+    (define-key map (kbd "RET") #'xref-goto-xref)
+    (define-key map (kbd "M-,") #'xref-quit-and-pop-marker-stack)
+    (define-key map (kbd "C-o") #'xref-show-location-at-point)
+    map)
+  "Keymap for `xref-edit-mode'.")
+
+(defvar xref-edit-mode-hook nil
+  "Hooks run when changing to Xref-Edit mode.")
+
+(defun xref-edit-mode ()
+  "Major mode for editing *xref* buffers.
+In this mode, changes to the *xref* buffer are applied to the
+originating files.
+\\<xref-edit-mode-map>
+Type \\[xref-edit-save-changes] to exit Xref-Edit mode, return to Xref
+mode.
+
+The only editable texts in an Xref-Edit buffer are the match results."
+  (interactive)
+  (error "This mode can be enabled only by `xref-change-to-xref-edit-mode'"))
+(put 'xref-edit-mode 'mode-class 'special)
+
+(defun xref-change-to-xref-edit-mode ()
+  "Switch to `xref-edit-mode' to edit *xref* buffer."
+  (interactive)
+  (unless (derived-mode-p 'xref--xref-buffer-mode)
+    (error "Not an Xref buffer"))
+  (use-local-map xref-edit-mode-map)
+  (xref-edit--prepare-buffer)
+  (setq buffer-read-only nil)
+  (setq major-mode 'xref-edit-mode)
+  (setq mode-name "Xref-Edit")
+  (buffer-enable-undo)
+  (set-buffer-modified-p nil)
+  (setq buffer-undo-list nil)
+  (add-hook 'before-change-functions #'xref-edit--before-change-function nil t)
+  (add-hook 'after-change-functions #'occur-after-change-function nil t)
+  (run-mode-hooks 'xref-edit-mode-hook)
+  (message (substitute-command-keys
+            "Editing: Type \\[xref-edit-save-changes] to return to Xref mode")))
+
+(defun xref-edit-save-changes ()
+  "Switch back to Xref mode."
+  (interactive)
+  (unless (derived-mode-p 'xref-edit-mode)
+    (error "Not a Xref-Edit buffer"))
+  (remove-hook 'before-change-functions #'xref-edit--before-change-function t)
+  (remove-hook 'after-change-functions #'occur-after-change-function t)
+  (use-local-map xref--xref-buffer-mode-map)
+  (setq buffer-read-only t)
+  (setq major-mode 'xref--xref-buffer-mode)
+  (setq mode-name "Xref")
+  (force-mode-line-update)
+  (buffer-disable-undo)
+  (setq buffer-undo-list t)
+  (message "Switching to Xref mode"))
+
+(defun xref-edit--before-change-function (_beg _end)
+  "Lazily set the `occur-target' text property per buffer."
+  (save-excursion
+    (let ((inhibit-read-only t)
+          (buffer-undo-list t)
+          match)
+      (when (and (setq match (text-property-search-backward 'xref-group))
+                 (not (get-text-property (prop-match-beginning match) 'xref-edit-ready)))
+        (add-text-properties (prop-match-beginning match) (prop-match-end match)
+                             '(xref-edit-ready t))
+        (let ((items-end (save-excursion
+                           (or (and (setq match (text-property-search-forward 'xref-group nil nil t))
+                                    (prop-match-beginning match))
+                               (point-max)))))
+          (while (and (setq match (text-property-search-forward 'xref-item))
+                      (< (point) items-end))
+            (when (and (not (get-text-property (pos-bol) 'occur-target))
+                       (get-text-property (pos-bol) 'occur-prefix))
+              (let ((m (xref-location-marker (xref-item-location (prop-match-value match)))))
+                (add-text-properties (pos-bol) (pos-eol)
+                                     `(occur-target ((,m . ,m))))))))))))
+
+
 (defcustom xref-show-xrefs-function 'xref--show-xref-buffer
   "Function to display a list of search results.
 
@@ -1492,31 +1715,40 @@ The meanings of both arguments are the same as documented in
                     xrefs
                   (setq xrefs 'called-already)))))))
   (let ((cb (current-buffer))
-        (pt (point)))
+        (pt (point))
+        (win (selected-window)))
     (prog1
         (funcall xref-show-xrefs-function fetcher
-                 `((window . ,(selected-window))
+                 `((window . ,win)
                    (display-action . ,display-action)
                    (auto-jump . ,xref-auto-jump-to-first-xref)))
-      (xref--push-markers cb pt))))
+      (xref--push-markers cb pt win))))
 
 (defun xref--show-defs (xrefs display-action)
   (let ((cb (current-buffer))
-        (pt (point)))
+        (pt (point))
+        (win (selected-window)))
     (prog1
         (funcall xref-show-definitions-function xrefs
-                 `((window . ,(selected-window))
+                 `((window . ,win)
                    (display-action . ,display-action)
                    (auto-jump . ,xref-auto-jump-to-first-definition)))
-      (xref--push-markers cb pt))))
+      (xref--push-markers cb pt win))))
 
-(defun xref--push-markers (buf pt)
+(defun xref--push-markers (buf pt win)
   (when (buffer-live-p buf)
-    (save-excursion
-      (with-no-warnings (set-buffer buf))
-      (goto-char pt)
-      (unless (region-active-p) (push-mark nil t))
-      (xref-push-marker-stack))))
+    ;; This was we support the `xref-history-storage' getter which
+    ;; depends on the selected window.  This is getting pretty complex,
+    ;; though. The alternative approach to try would be to push early
+    ;; but undo the stack insertion and mark-pushing in error handler.
+    (save-window-excursion
+      (when (window-live-p win)
+        (select-window win))
+      (save-excursion
+        (with-no-warnings (set-buffer buf))
+        (goto-char pt)
+        (unless (region-active-p) (push-mark nil t))
+        (xref-push-marker-stack)))))
 
 (defun xref--prompt-p (command)
   (or (eq xref-prompt-for-identifier t)
@@ -1524,8 +1756,16 @@ The meanings of both arguments are the same as documented in
           (not (memq command (cdr xref-prompt-for-identifier)))
         (memq command xref-prompt-for-identifier))))
 
-(defun xref--read-identifier (prompt)
-  "Return the identifier at point or read it from the minibuffer."
+(defun xref-read-identifier (prompt &optional kind)
+  "Return the identifier at point or read it from the minibuffer.
+
+Reads and returns the identifier to use as input for the command being
+executed now.  If the current command should prompt, as defined in
+`xref-prompt-for-identifier', it uses the result of
+`xref-backend-identifier-at-point'.  Otherwise, it reads with completion
+from the table returned by `xref-backend-identifier-completion-table',
+together with `xref-backend-identifier-completion-predicate'.
+The argument KIND is passed on to the latter function."
   (let* ((backend (xref-find-backend))
          (def (xref-backend-identifier-at-point backend))
          (completion-ignore-case
@@ -1547,35 +1787,40 @@ The meanings of both arguments are the same as documented in
                                  def)
                        prompt))
                    (xref-backend-identifier-completion-table backend)
-                   nil nil nil
+                   (xref-backend-identifier-completion-predicate backend kind)
+                   nil nil
                    'xref--read-identifier-history def t)))
              (if (equal id "")
                  (or def (user-error "There is no default identifier"))
                id)))
           (t def))))
 
+(define-obsolete-function-alias
+  'xref--read-identifier 'xref-read-identifier
+  "32.1")
+
 
 ;;; Commands
 
-(defun xref--find-xrefs (input kind arg display-action)
+(defun xref--find-xrefs (input method arg display-action)
   (xref--show-xrefs
-   (xref--create-fetcher input kind arg)
+   (xref--create-fetcher input method method arg)
    display-action))
 
 (defun xref--find-definitions (id display-action)
   (xref--show-defs
-   (xref--create-fetcher id 'definitions id)
+   (xref--create-fetcher id 'definitions "definitions" id)
    display-action))
 
-(defun xref--create-fetcher (input kind arg)
+(defun xref--create-fetcher (input method source-name &rest args)
   "Return an xref list fetcher function.
 
 It revisits the saved position and delegates the finding logic to
-the xref backend method indicated by KIND and passes ARG to it."
+the xref backend method indicated by METHOD and passes ARGS to it."
   (let* ((orig-buffer (current-buffer))
          (orig-position (point))
          (backend (xref-find-backend))
-         (method (intern (format "xref-backend-%s" kind))))
+         (method (intern (format "xref-backend-%s" method))))
     (lambda ()
       (save-excursion
         ;; Xref methods are generally allowed to depend on the text
@@ -1587,13 +1832,13 @@ the xref backend method indicated by KIND and passes ARG to it."
         (when (buffer-live-p orig-buffer)
           (set-buffer orig-buffer)
           (ignore-errors (goto-char orig-position)))
-        (let ((xrefs (funcall method backend arg)))
+        (let ((xrefs (apply method backend args)))
           (unless xrefs
-            (xref--not-found-error kind input))
+            (xref--not-found-error source-name input))
           xrefs)))))
 
-(defun xref--not-found-error (kind input)
-  (user-error "No %s found for: %s" (symbol-name kind) input))
+(defun xref--not-found-error (source-name input)
+  (user-error "No %s found for: %s" source-name input))
 
 ;;;###autoload
 (defun xref-find-definitions (identifier)
@@ -1607,20 +1852,64 @@ Otherwise, display the list of the possible definitions in a
 buffer where the user can select from the list.
 
 Use \\[xref-go-back] to return back to where you invoked this command."
-  (interactive (list (xref--read-identifier "Find definitions of: ")))
+  (interactive (list (xref-read-identifier "Find definitions of: ")))
   (xref--find-definitions identifier nil))
 
 ;;;###autoload
 (defun xref-find-definitions-other-window (identifier)
-  "Like `xref-find-definitions' but switch to the other window."
-  (interactive (list (xref--read-identifier "Find definitions of: ")))
+  "Like `xref-find-definitions' but switch to the other window.
+If this command needs to split the current window, it by default obeys
+the user options `split-height-threshold' and `split-width-threshold',
+when it decides whether to split the window horizontally or vertically."
+  (interactive (list (xref-read-identifier "Find definitions of: ")))
   (xref--find-definitions identifier 'window))
 
 ;;;###autoload
 (defun xref-find-definitions-other-frame (identifier)
   "Like `xref-find-definitions' but switch to the other frame."
-  (interactive (list (xref--read-identifier "Find definitions of: ")))
+  (interactive (list (xref-read-identifier "Find definitions of: ")))
   (xref--find-definitions identifier 'frame))
+
+(defun xref--read-kind (prompt)
+  (let* ((descs (xref-backend-xref-kinds (xref-find-backend)))
+         (choices (mapcar
+                   (pcase-lambda ((map (:key key)
+                                  (:name name)))
+                     (list key name))
+                   descs))
+         (key (nth 0
+                   (read-multiple-choice prompt choices))))
+    (cl-find key descs :key (lambda (desc) (plist-get desc :key)))))
+
+;;;###autoload
+(defun xref-find-by-kind (identifier kind)
+  "Find some certain kind of definitions of the identifier at point.
+
+Prompt for KIND to search for.  With prefix argument or when there's no
+identifier at point, prompt for the identifier too.
+
+If only one location is found, display it in the selected window.
+Otherwise, display the list of the possible definitions in a
+buffer where the user can select from the list.
+
+Use \\[xref-go-back] to return back to where you invoked this command.
+
+When called programmatically, KIND should be one of supported symbols."
+  (interactive (let* ((desc (xref--read-kind "Find by kind"))
+                      (kind (plist-get desc :kind)))
+                 (unless desc (user-error "Have to choose the kind"))
+                 (list
+                  (xref-read-identifier
+                   (format-message (or (plist-get desc :prompt-format) "Find %s")
+                                   (plist-get desc :name))
+                   kind)
+                  kind)))
+  (let ((kind-desc (cl-find kind (xref-backend-xref-kinds (xref-find-backend))
+                            :key (lambda (desc) (plist-get desc :kind)))))
+    (xref--show-defs
+     (xref--create-fetcher identifier 'xrefs-by-kind (plist-get kind-desc :name)
+                           identifier (plist-get kind-desc :kind))
+     nil)))
 
 ;;;###autoload
 (defun xref-find-references (identifier)
@@ -1630,7 +1919,7 @@ offering the symbol at point as the default.
 With prefix argument, or if `xref-prompt-for-identifier' is t,
 always prompt for the identifier.  If `xref-prompt-for-identifier'
 is nil, prompt only if there's no usable symbol at point."
-  (interactive (list (xref--read-identifier "Find references of: ")))
+  (interactive (list (xref-read-identifier "Find references of: ")))
   (xref--find-xrefs identifier 'references identifier nil))
 
 (defun xref-find-references-and-replace (from to)
@@ -1681,6 +1970,33 @@ This command is intended to be bound to a mouse event."
           (xref-find-references identifier))
       (user-error "No identifier here"))))
 
+(defvar xref-mouse-mode-map
+  ;; Using "Control-Click" has been popularized TextMate and it's
+  ;; descendants (Sublime, Atom, VSCode) and even other traditions such
+  ;; as Eclipse or the IntelliJ editor suite.
+  ;;
+  ;; TODO: Add some kind of hovering indication that a identifier under
+  ;; the mouse cursor has a definition we could jump to.
+
+  (let ((map (make-sparse-keymap)))
+    ;; Don't run `mouse-buffer-menu' on the down event.
+    (define-key map [C-down-mouse-1] #'ignore)
+    (define-key map [C-mouse-1] #'xref-find-definitions-at-mouse)
+    map)
+  "Keymap for `xref-mouse-mode'.")
+
+;;;###autoload
+(define-minor-mode xref-mouse-mode
+  "Minor mode to bind Xref commands invoked using the mouse.
+See `global-xref-mouse-mode' if you want to enable this minor mode in
+all buffers."
+  :version "31.1")
+
+;;;###autoload
+(define-globalized-minor-mode global-xref-mouse-mode
+  xref-mouse-mode xref-mouse-mode
+  :version "31.1")
+
 (declare-function apropos-parse-pattern "apropos" (pattern &optional do-all))
 
 ;;;###autoload
@@ -1722,6 +2038,8 @@ output of this command when the backend is etags."
 ;;;###autoload (define-key esc-map [?\C-,] #'xref-go-forward)
 ;;;###autoload (define-key esc-map "?" #'xref-find-references)
 ;;;###autoload (define-key esc-map [?\C-.] #'xref-find-apropos)
+;;;###autoload (define-key goto-map    "." 'xref-find-by-kind)
+;;;###autoload (define-key goto-map "\M-." 'xref-find-by-kind)
 ;;;###autoload (define-key ctl-x-4-map "." #'xref-find-definitions-other-window)
 ;;;###autoload (define-key ctl-x-5-map "." #'xref-find-definitions-other-frame)
 
@@ -1748,15 +2066,43 @@ and just use etags."
 (declare-function grep-expand-template "grep")
 (defvar ede-minor-mode) ;; ede.el
 
+(defcustom xref-references-in-directory-function
+  #'xref-references-in-directory-semantic
+  "Function to find all references to a symbol in a directory.
+It should take two string arguments: SYMBOL and DIR.
+And return a list of xref values representing all code references to
+SYMBOL in files under DIR."
+  :type '(choice
+          (const :tag "Using Grep via Find" xref-references-in-directory-grep)
+          (const :tag "Using Semantic Symbol Reference API"
+                 xref-references-in-directory-semantic)
+          function)
+  :version "31.1")
+
 ;;;###autoload
 (defun xref-references-in-directory (symbol dir)
+  "Find all references to SYMBOL in directory DIR.
+See `xref-references-in-directory-function' for the implementation.
+Return a list of xref values."
+  (cl-assert (directory-name-p dir))
+  (funcall xref-references-in-directory-function symbol dir))
+
+(defun xref-references-in-directory-grep (symbol dir)
+  "Find all references to SYMBOL in directory DIR using find and grep.
+Return a list of xref values.  The files in DIR are filtered according
+to its project's list of ignore patterns (as returned by
+`project-ignores'), or the default ignores if there is no project."
+  (let ((ignores (project-ignores (project-current nil dir) dir)))
+    (xref-matches-in-directory (regexp-quote symbol) "*" dir ignores
+                               'symbol)))
+
+(defun xref-references-in-directory-semantic (symbol dir)
   "Find all references to SYMBOL in directory DIR.
 Return a list of xref values.
 
 This function uses the Semantic Symbol Reference API, see
 `semantic-symref-tool-alist' for details on which tools are used,
 and when."
-  (cl-assert (directory-name-p dir))
   (require 'semantic/symref)
   (defvar semantic-symref-tool)
 
@@ -1786,12 +2132,13 @@ and when."
   "27.1")
 
 ;;;###autoload
-(defun xref-matches-in-directory (regexp files dir ignores)
+(defun xref-matches-in-directory (regexp files dir ignores &optional delimited)
   "Find all matches for REGEXP in directory DIR.
 Return a list of xref values.
 Only files matching some of FILES and none of IGNORES are searched.
 FILES is a string with glob patterns separated by spaces.
-IGNORES is a list of glob patterns for files to ignore."
+IGNORES is a list of glob patterns for files to ignore.
+If DELIMITED is `symbol', only select matches that span full symbols."
   ;; DIR can also be a regular file for now; let's not advertise that.
   (grep-compute-defaults)
   (defvar grep-find-template)
@@ -1810,6 +2157,9 @@ IGNORES is a list of glob patterns for files to ignore."
        (local-dir (directory-file-name
                    (file-name-unquote
                     (file-local-name (expand-file-name dir)))))
+       (hits-regexp (if (eq delimited 'symbol)
+                        (format "\\_<%s\\_>" regexp)
+                      regexp))
        (buf (get-buffer-create " *xref-grep*"))
        (`(,grep-re ,file-group ,line-group . ,_) (car grep-regexp-alist))
        (status nil)
@@ -1819,20 +2169,9 @@ IGNORES is a list of glob patterns for files to ignore."
       (setq default-directory dir)
       (setq status
             (process-file-shell-command command nil t))
-      (goto-char (point-min))
-      ;; Can't use the exit status: Grep exits with 1 to mean "no
-      ;; matches found".  Find exits with 1 if any of the invocations
-      ;; exit with non-zero. "No matches" and "Grep program not found"
-      ;; are all the same to it.
-      (when (and (/= (point-min) (point-max))
-                 (not (looking-at grep-re)))
-        (user-error "Search failed with status %d: %s" status (buffer-string)))
-      (while (re-search-forward grep-re nil t)
-        (push (list (string-to-number (match-string line-group))
-                    (concat local-dir (substring (match-string file-group) 1))
-                    (buffer-substring-no-properties (point) (line-end-position)))
-              hits)))
-    (xref--convert-hits (nreverse hits) regexp)))
+      (setq hits (xref--parse-hits grep-re line-group file-group status
+                                   local-dir)))
+    (xref--convert-hits (xref--sort-hits hits) hits-regexp)))
 
 (define-obsolete-function-alias
   'xref-collect-matches
@@ -1958,29 +2297,42 @@ to control which program to use when looking for matches."
                                           nil
                                           shell-command-switch
                                           command))))
-      (goto-char (point-min))
-      (when (and (/= (point-min) (point-max))
-                 (not (looking-at grep-re))
-                 ;; TODO: Show these matches as well somehow?
-                 ;; Matching both Grep's and Ripgrep 13's messages.
-                 (not (looking-at ".*[bB]inary file.* matches")))
-        (user-error "Search failed with status %d: %s" status
-                    (buffer-substring (point-min) (line-end-position))))
-      (while (re-search-forward grep-re nil t)
-        (push (list (string-to-number (match-string line-group))
-                    (match-string file-group)
-                    (buffer-substring-no-properties (point) (line-end-position)))
-              hits)))
-    ;; By default, ripgrep's output order is non-deterministic
-    ;; (https://github.com/BurntSushi/ripgrep/issues/152)
-    ;; because it does the search in parallel.
-    ;; Grep's output also comes out in seemingly arbitrary order,
-    ;; though stable one. Let's sort both for better UI.
-    (setq hits
-          (sort (nreverse hits)
-                (lambda (h1 h2)
-                  (string< (cadr h1) (cadr h2)))))
-    (xref--convert-hits hits regexp)))
+      (setq hits (xref--parse-hits grep-re line-group file-group status)))
+    (xref--convert-hits (xref--sort-hits hits) regexp)))
+
+(defun xref--parse-hits ( grep-re line-group file-group status
+                          &optional parent-dir)
+  (let (hits)
+    (goto-char (point-min))
+    ;; Can't use the exit status: Grep exits with 1 to mean "no
+    ;; matches found".  Find exits with 1 if any of the invocations
+    ;; exit with non-zero. "No matches" and "Grep program not found"
+    ;; are all the same to it.
+    (when (and (/= (point-min) (point-max))
+               (not (looking-at grep-re))
+               ;; TODO: Show these matches as well somehow?
+               ;; Matching both Grep's and Ripgrep 13's messages.
+               (not (looking-at ".*[bB]inary file.* matches")))
+      (user-error "Search failed with status %d: %s" status
+                  (buffer-substring (point-min) (line-end-position))))
+    (while (re-search-forward grep-re nil t)
+      (push (list (string-to-number (match-string line-group))
+                  (if parent-dir
+                      (concat parent-dir (substring (match-string file-group) 1))
+                    (match-string file-group))
+                  (buffer-substring-no-properties (point) (line-end-position)))
+            hits))
+    (nreverse hits)))
+
+(defun xref--sort-hits (hits)
+  ;; By default, ripgrep's output order is non-deterministic
+  ;; (https://github.com/BurntSushi/ripgrep/issues/152)
+  ;; because it does the search in parallel.
+  ;; Grep's output also comes out in seemingly arbitrary order,
+  ;; though stable one. Let's sort both for better UI.
+  (sort hits
+        (lambda (h1 h2)
+          (string< (cadr h1) (cadr h2)))))
 
 (defun xref--process-file-region ( start end program
                                    &optional buffer display
@@ -2054,7 +2406,8 @@ directory, used as the root of the ignore globs."
   (replace-regexp-in-string
    ;; FIXME: Add tests.  Move to subr.el, make a public function.
    ;; Maybe error on Emacs-only constructs.
-   "\\(?:\\\\\\\\\\)*\\(?:\\\\[][]\\)?\\(?:\\[.+?\\]\\|\\(\\\\?[(){}|]\\)\\)"
+   (rx (zero-or-more "\\\\") (opt "\\" (any "[]"))
+     (or (seq "[" (+? nonl) "]") (group (opt "\\") (any "(){|}"))))
    (lambda (str)
      (cond
       ((not (match-beginning 1))
@@ -2117,7 +2470,7 @@ Such as the current syntax table and the applied syntax properties."
       ;; Using the temporary buffer is both a performance and a buffer
       ;; management optimization.
       (with-current-buffer tmp-buffer
-        ;; This let is fairly dangerouns, but improves performance
+        ;; This let is fairly dangerous, but improves performance
         ;; for large lists, see https://debbugs.gnu.org/53749#227
         (let ((inhibit-modification-hooks t))
         (erase-buffer)
