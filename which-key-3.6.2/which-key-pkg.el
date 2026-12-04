@@ -1,0 +1,2 @@
+;; Generated package description from which-key.el  -*- no-byte-compile: t; lexical-binding:t -*-
+(define-package "which-key" "3.6.2" "Display available keybindings in popup" '((emacs "25.1")) :commit "fd3a65bd1af4ca0034da9986c68d455a08e2eca1" :url "https://elpa.gnu.org/packages/which-key.html" :authors '(("Justin Burkett" . "justin@burkett.cc")) :maintainer '("Justin Burkett" . "justin@burkett.cc"))
