@@ -12,8 +12,8 @@
 ;;; Generated autoloads from eglot.el
 
 (define-obsolete-function-alias 'eglot-update #'eglot-upgrade-eglot "29.1")
-(autoload 'eglot "eglot" "\
-Start LSP server for PROJECT's buffers under MANAGED-MAJOR-MODES.
+(autoload 'eglot "eglot"
+"Start LSP server for PROJECT's buffers under MANAGED-MAJOR-MODES.
 
 This starts a Language Server Protocol (LSP) server suitable for
 the buffers of PROJECT whose `major-mode' is among
@@ -53,8 +53,8 @@ server for each element in MANAGED-MAJOR-MODES.
 INTERACTIVE is ignored and provided for backward compatibility.
 
 (fn MANAGED-MAJOR-MODES PROJECT CLASS CONTACT LANGUAGE-IDS &optional INTERACTIVE)" t)
-(autoload 'eglot-ensure "eglot" "\
-Start Eglot session for current buffer if there isn't one.
+(autoload 'eglot-ensure "eglot"
+"Start Eglot session for current buffer if there isn't one.
 
 Only use this function (in major mode hooks, etc) if you are
 confident that Eglot can be started safely and efficiently for
@@ -66,10 +66,10 @@ command only needs to be invoked once per project, as all other
 files of a given major mode visited within the same project will
 automatically become managed with no further user intervention
 needed.")
-(autoload 'eglot-manual "eglot" "\
-Read Eglot's manual." t)
-(autoload 'eglot-upgrade-eglot "eglot" "\
-Update Eglot to latest version.
+(autoload 'eglot-manual "eglot"
+"Read Eglot's manual." t)
+(autoload 'eglot-upgrade-eglot "eglot"
+"Update Eglot to latest version.
 
 (fn &rest _)" t)
 (put 'eglot-workspace-configuration 'safe-local-variable (lambda (v) (and (listp v) (not (functionp v)))))

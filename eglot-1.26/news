@@ -18,6 +18,55 @@ to look up issue github#1234, go to
 https://github.com/joaotavora/eglot/issues/1234.
 
 
+* Changes in Eglot 1.26 (30/10/2026)
+
+This is a bugfix release to align Eglot with its latest Xref and
+Refactor dependencies, fixing small issues with Emacs 26 integration and
+obscure keybindings.  See commit logs for more info.
+
+
+* Changes in Eglot 1.25 (28/10/2026)
+
+** Changes to 'eglot-server-programs'
+
+- new 'vala-language-server' for 'vala-mode'  (bug#81543)
+
+** New variable 'eglot-completion-replace-semantics' (bug#81912)
+
+Some LSP servers send 'InsertReplaceEdit' completions which can both
+insert and replace text at point, depending on user preference.  Eglot
+replaces by default (as it has done historically), but now can be
+configured to insert instead.  The LSP server clangd 23, for example,
+now sends such completions, so set the variable to nil to keep the
+behavior of earlier clangd versions (which used a inserting
+'TextEdit').  See docstring for an example.
+
+** Code actions and renaming now use the new Refactor library
+
+Eglot's code actions machinery has moved to the new Refactor package,
+for which Eglot is now a backend.  The old commands are obsolete aliases
+for Refactor's: for example, 'eglot-code-actions' is now 'M-x refactor'
+and 'eglot-rename' is now 'M-x refactor-rename'.
+
+** Better Xref integration
+
+Eglot can now find references for any symbol, not just the one at
+point, as with 'C-u M-?', as long as the server supports
+'workspace/symbol'.  With a very recent Xref, Eglot also supports
+'M-g .' ('xref-find-by-kind'), for finding references, declarations,
+implementations or type definitions.
+
+** 'eglot-reconnect' reuses the events buffer again
+
+As fallout from a recent redesign, Eglot created a new events buffer,
+suffixed '<2>', '<3>', etc., on every reconnection.  It also never
+killed the previous hidden stderr buffer, so they piled up.
+
+** Miscellaneous bugs fixed
+
+bug#81593, bug#81538, bug#81514, bug#81425, bug#81150, bug#82021.
+
+
 * Changes in Eglot 1.24 (23/6/2026)
 
 ** New command 'M-x eglot-describe-connection'
@@ -56,51 +105,5 @@ Broken due to bad 'jsonrpc.el' dependency.
 
 The new variable 'eglot-max-file-watches' limits the number of file
 watches that can be created.  Some language servers request watching
-for a very large number of directories (e.g. Python virtualenvs), which
-can exhaust system resources and cause slow startup.
-
-** Support for complex workspace edits (create/rename/delete files)
-
-Eglot now advertises support for file resource operations in workspace
-edits and can handle create, rename, and delete file operations.  The
-confirmation UI has been reworked to handle mixed operation types.
-
-The 'eglot-confirm-server-edits' defcustom has been overhauled and now
-also accepts file operation kinds as keys in the alist form, providing
-more fine-grained control over what confirmation mechanism to use.
-
-** 'eglot-advertise-cancellation' now defaults to t
-
-The variable 'eglot-advertise-cancellation' now defaults to t, which
-means Eglot will send '$/cancelRequest' notifications to servers when it
-thinks responses to inflight requests are no longer useful.  The current
-2026 LSP landscape (especially gopls and ocamllsp) suggests this is
-beneficial and helps servers avoid costly useless work.
-
-** Imenu setup is more predictable (github#1569)
-
-Eglot now sets 'imenu-create-index-function' using ':override' advice,
-making the integration cleaner and more predictable.
-
-** Diagnostics from unopened files recalled on session start (github#1531)
-
-Some servers (notably rust-analyzer) publish diagnostics for all
-project files at startup and never republish them on 'didOpen'.  Eglot
-now saves such early diagnostics and reports them when those files are
-subsequently opened.
-
-** Changes to 'eglot-server-programs'
-
-- new 'static-ls' for 'haskell-mode'
-- new 'wat_server' for 'wat-mode' (WebAssembly Text) (bug#80188)
-- new 'elp' replaces 'erlang_ls' for 'erlang-mode' (bug#79943)
-
-** Fixed textDocument/prepareRename support (github#1554)
-
-Eglot now properly checks server capabilities before sending
-prepareRename requests.
-
-
-* Changes in Eglot 1.21 (11/1/2026)
 ...
 ...
