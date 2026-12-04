@@ -1,8 +1,8 @@
 ;; -*- no-byte-compile: t; lexical-binding: nil -*-
-(define-package "dumb-jump" "20260603.1700"
+(define-package "dumb-jump" "20261116.314"
   "Jump to definition for 60+ languages without configuration."
   '((emacs "26.1"))
   :url "https://github.com/jacktasia/dumb-jump"
-  :commit "cf06b4ccdce6a39346c32f05139f9ee8b77ee229"
-  :revdesc "cf06b4ccdce6"
+  :commit "899181fedb73c08e88fc95aee8804265e714c756"
+  :revdesc "899181fedb73"
   :keywords '("programming"))
